@@ -5,6 +5,16 @@ that understands English + Roman Urdu commands, plans tasks, asks permission
 before risky actions, executes through safe validated tools, verifies results,
 and remembers approved information.
 
+
+<div align="center">
+
+![RIZSHAH icon](docs/screenshots/icon.svg)
+
+</div>
+
+> HUD screenshot coming soon — the Jarvis-style interface runs on Basit's
+> Windows laptop; a real capture will be added here. No mockups.
+
 **Status (2026-12-22): Phases 1-11 built and tested (185 unittest, 1 skipped:
 Pillow present on build server so its unavailable-path test skips). v0.11.0 (packaging prep; .exe not built yet).**
 This is not yet the installable Windows app. See `docs/ROADMAP.md`.

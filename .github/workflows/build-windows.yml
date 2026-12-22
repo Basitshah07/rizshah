@@ -1,0 +1,40 @@
+name: Build RIZSHAH for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "rizshah/**"
+      - "rizshah_client.py"
+      - "packaging/**"
+      - ".github/workflows/build-windows.yml"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies (free)
+        run: |
+          python -m pip install --upgrade pip
+          pip install "PySide6>=6.6" "PyInstaller>=6.0" "Pillow>=10.0"
+
+      - name: Run test suite (build stops on failure)
+        run: python -m unittest discover -s tests
+
+      - name: Build RIZSHAH.exe
+        run: python -m PyInstaller packaging/RIZSHAH.spec --noconfirm
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RIZSHAH-windows
+          path: dist/RIZSHAH
+          if-no-files-found: error

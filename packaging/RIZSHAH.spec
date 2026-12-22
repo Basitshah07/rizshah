@@ -52,6 +52,9 @@ a = Analysis(
         "rizshah.voice.transliterate",
         "rizshah.client.chat_format",
         "rizshah.client.first_run",
+        # v0.13 LLM brain (stdlib urllib, no new deps)
+        "rizshah.ai.brain",
+        "rizshah.ai.config",
         "rizshah.automation.scheduler",
         "rizshah.research.web",
         "rizshah.documents.extract",

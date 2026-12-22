@@ -211,3 +211,22 @@ docs/       ROADMAP.md, SECURITY.md
 The brain can run on a server; the Windows client executes local actions on
 Basit's laptop after local approval. A server alone cannot control the laptop
 — the client bridge is what makes desktop control real and safe.
+
+
+## v0.13 — LLM brain (Groq free default)
+
+RIZSHAH now understands anything, not only prebuilt commands. Known
+commands still run locally/instantly; everything else goes to an LLM
+that replies in Basit's language (Roman Urdu in -> Roman Urdu out)
+and may propose allowlisted tools, which still pass the
+permission/approval gate.
+
+- Default: **Groq free plan** (no card, ~100 requests/day) —
+  get a key at https://console.groq.com/keys, paste it in the HUD
+  SETTINGS dialog, Test Connection, Save.
+- Optional: **Grok by xAI** (paid prepaid credits, no free tier) in
+  the same Settings dropdown.
+- The key is stored only on the laptop
+  (`%APPDATA%\RIZSHAH\config.json`), masked in the UI, never
+  committed or logged. No key = prebuilt commands + honest setup
+  guidance.

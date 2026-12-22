@@ -31,11 +31,11 @@ try:
     from PySide6.QtCore import Qt, QThread, QTimer, Signal
     from PySide6.QtGui import (QColor, QFont, QLinearGradient, QPainter,
                                QPen, QRadialGradient)
-    from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout,
-                                   QLabel, QLineEdit, QMainWindow,
-                                   QMessageBox, QPushButton, QScrollArea,
-                                   QSizePolicy, QTextEdit, QVBoxLayout,
-                                   QWidget)
+    from PySide6.QtWidgets import (QApplication, QComboBox, QDialog,
+                                   QFrame, QHBoxLayout, QLabel,
+                                   QLineEdit, QMainWindow, QMessageBox,
+                                   QPushButton, QScrollArea, QSizePolicy,
+                                   QTextEdit, QVBoxLayout, QWidget)
 except ImportError as exc:  # clear, honest failure
     raise SystemExit(
         "RIZSHAH HUD needs PySide6:  pip install PySide6\n"
@@ -43,6 +43,7 @@ except ImportError as exc:  # clear, honest failure
 
 from .. import __version__
 from ..app import Rizshah
+from ..ai.config import PROVIDERS, AIConfig, setup_hint_text
 from ..voice.live import (LiveVoiceInput, LiveVoiceOutput,
                           VoiceUnavailable, voice_dependency_status)
 from .chat_format import (MODES, QUICK_CHIPS, CoreState,
@@ -348,11 +349,13 @@ class CommandWorker(QThread):
     finished_ok = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, agent, text=None, task_id=None, parent=None):
+    def __init__(self, agent, text=None, task_id=None,
+                 conversation_id=None, parent=None):
         super().__init__(parent)
         self._agent = agent
         self._text = text
         self._task_id = task_id
+        self._conversation_id = conversation_id
 
     def run(self):
         try:
@@ -370,7 +373,9 @@ class CommandWorker(QThread):
                                                  or {}).get("summary",
                                                             "")}}
             else:
-                output = self._agent.handle(self._text)
+                output = self._agent.handle(
+                    self._text,
+                    conversation_id=self._conversation_id)
             self.finished_ok.emit(output)
         except Exception as exc:  # never silent, never freeze
             self.failed.emit(f"{exc.__class__.__name__}: {exc}")
@@ -420,6 +425,155 @@ class SpeakWorker(QThread):
                 f"Voice reply failed ({exc.__class__.__name__}: {exc}).")
 
 
+class SettingsTestWorker(QThread):
+    """Test Connection off the UI thread (network call)."""
+    done = Signal(dict)
+
+    def __init__(self, agent, config, parent=None):
+        super().__init__(parent)
+        self._agent = agent
+        self._config = config
+
+    def run(self):
+        try:
+            self.done.emit(self._agent.test_ai_connection(
+                self._config))
+        except Exception as exc:
+            self.done.emit({"ok": False, "kind": "provider_error",
+                            "error": f"{exc.__class__.__name__}: {exc}"})
+
+
+class SettingsDialog(QDialog):
+    """AI brain settings: Groq FREE default, Grok xAI optional.
+    Key is password-masked, saved only on this laptop."""
+
+    def __init__(self, agent, parent=None):
+        super().__init__(parent)
+        self.agent = agent
+        self.setWindowTitle("RIZSHAH — AI Brain Settings")
+        self.setMinimumWidth(520)
+        self.setStyleSheet(STYLE)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        title = QLabel("AI BRAIN — kuch bhi samajhne ke liye")
+        title.setObjectName("panelTitle")
+        layout.addWidget(title)
+        note = QLabel(
+            "Groq FREE hai (card nahi chahiye, roz ~100 requests). "
+            "Grok by xAI paid credits mangta hai. Key sirf is laptop "
+            "par save hogi — kahin upload nahi hogi.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        current = agent.ai_config
+        self.provider_box = QComboBox()
+        for key in ("groq", "grok"):  # free first, Basit's choice
+            self.provider_box.addItem(PROVIDERS[key]["label"], key)
+        self.provider_box.setCurrentIndex(
+            0 if current.provider == "groq" else 1)
+        self.provider_box.currentIndexChanged.connect(
+            self._provider_changed)
+        layout.addWidget(QLabel("Provider"))
+        layout.addWidget(self.provider_box)
+
+        layout.addWidget(QLabel("API key (console.groq.com/keys se "
+                                "free milti hai)"))
+        self.key_input = QLineEdit()
+        self.key_input.setEchoMode(QLineEdit.Password)
+        self.key_input.setPlaceholderText(
+            "Key yahan paste karo — screen par nazar nahi aayegi")
+        if current.configured:
+            self.key_input.setPlaceholderText(
+                f"Saved key: {current.masked_key()} — badalna ho to "
+                "nayi key paste karo")
+        layout.addWidget(self.key_input)
+
+        layout.addWidget(QLabel("Model"))
+        self.model_input = QLineEdit(current.model)
+        layout.addWidget(self.model_input)
+
+        self.status_label = QLabel(
+            "Brain connected hai." if current.configured else
+            "Abhi key nahi lagi — sirf prebuilt commands chaltay hain.")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+
+        row = QHBoxLayout()
+        self.test_button = QPushButton("Test Connection")
+        self.test_button.clicked.connect(self._test)
+        row.addWidget(self.test_button)
+        save_button = QPushButton("Save")
+        save_button.setObjectName("send")
+        save_button.clicked.connect(self._save)
+        row.addWidget(save_button)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        layout.addLayout(row)
+        self._worker = None
+
+    def _provider_changed(self):
+        key = self.provider_box.currentData()
+        # Only auto-fill when the field still holds a default model.
+        defaults = {v["default_model"] for v in PROVIDERS.values()}
+        if self.model_input.text().strip() in defaults | {""}:
+            self.model_input.setText(PROVIDERS[key]["default_model"])
+
+    def _collect(self) -> AIConfig:
+        key = self.key_input.text().strip()
+        if not key and self.agent.ai_config.configured and \
+                self.provider_box.currentData() == \
+                self.agent.ai_config.provider:
+            key = self.agent.ai_config.api_key  # keep saved key
+        return AIConfig(provider=self.provider_box.currentData(),
+                        model=self.model_input.text().strip(),
+                        api_key=key)
+
+    def _test(self):
+        config = self._collect()
+        if not config.configured:
+            self.status_label.setText(
+                "Pehle key paste karo, phir Test dabao.")
+            return
+        self.test_button.setEnabled(False)
+        self.status_label.setText("Test ho raha hai…")
+        self._worker = SettingsTestWorker(self.agent, config, self)
+        self._worker.done.connect(self._test_done)
+        self._worker.start()
+
+    def _test_done(self, result: dict):
+        self.test_button.setEnabled(True)
+        if result.get("ok"):
+            self.status_label.setText(
+                f"✓ Connection theek hai — {result.get('provider')} / "
+                f"{result.get('model')} jawab de raha hai. Ab Save "
+                "dabao.")
+        else:
+            hints = {
+                "unauthorized": "Key ghalat lagti hai (401) — dobara "
+                                "copy karke paste karo.",
+                "rate_limited": "Free limit full hai (429) — thodi "
+                                "dair baad try karo.",
+                "offline": "Internet nahi mil raha — connection "
+                           "check karo.",
+            }
+            self.status_label.setText(
+                "✗ Test fail: " + hints.get(
+                    result.get("kind"),
+                    result.get("error", "unknown error")))
+
+    def _save(self):
+        config = self._collect()
+        if not config.configured:
+            self.status_label.setText(
+                "Key khaali hai — free key console.groq.com/keys se "
+                "lao, paste karo, phir Save.")
+            return
+        self.agent.apply_ai_config(config)
+        self.accept()
+
+
 class RizshahWindow(QMainWindow):
     def __init__(self, agent: Rizshah | None = None):
         super().__init__()
@@ -433,6 +587,7 @@ class RizshahWindow(QMainWindow):
         self._last_intent = ""
         self._last_status = ""
         self._mode = "CORE"
+        self._conversation_id = None
         self.setWindowTitle(
             "RIZSHAH — Shah's Virtual Intelligent System")
         self.resize(1280, 800)
@@ -475,6 +630,8 @@ class RizshahWindow(QMainWindow):
             "Mic dabaa kar bolo ya neeche command likho — Roman Urdu "
             "mein bolo ge to Roman Urdu mein hi jawab dunga, awaaz "
             "ke saath.")
+        if not self.agent.ai_status()["brain_connected"]:
+            self._add_bubble("system", setup_hint_text())
         self.command_input.setFocus()
 
     # -- layout pieces -----------------------------------------------------
@@ -507,6 +664,12 @@ class RizshahWindow(QMainWindow):
         clock_box.addWidget(self.date_label)
         header.addLayout(clock_box)
         header.addSpacing(12)
+        self.settings_button = QPushButton("⚙ SETTINGS")
+        self.settings_button.setToolTip(
+            "AI brain ki free Groq key yahan lagao")
+        self.settings_button.clicked.connect(self._open_settings)
+        header.addWidget(self.settings_button)
+        header.addSpacing(8)
         self.mute_button = QPushButton("VOICE ON")
         self.mute_button.setToolTip(
             "Spoken replies on/off (text hamesha aayega)")
@@ -644,6 +807,19 @@ class RizshahWindow(QMainWindow):
         for chip in self.chip_buttons:
             chip.setEnabled(not busy)
 
+    def _open_settings(self):
+        dialog = SettingsDialog(self.agent, self)
+        if dialog.exec() == QDialog.Accepted:
+            status = self.agent.ai_status()
+            self._add_bubble(
+                "rizshah",
+                f"Ho gaya Basit. AI brain connect ho gaya hai — "
+                f"{status['label']}, model {status['model']}, key "
+                f"{status['masked_key']}. Ab jo marzi bolo, Roman "
+                "Urdu mein bolo ge to Roman Urdu mein hi jawab "
+                "dunga.")
+            self._refresh_mode_info()
+
     def _toggle_mute(self):
         self.muted = not self.muted
         self.mute_button.setText("VOICE OFF" if self.muted else "VOICE ON")
@@ -679,6 +855,7 @@ class RizshahWindow(QMainWindow):
             "last_intent": self._last_intent,
             "last_status": self._last_status,
             "memory_enabled": self.agent.store.memory_enabled(),
+            "ai_status": self.agent.ai_status(),
         }
         self.mode_info.setText(mode_content(self._mode, status))
 
@@ -778,8 +955,9 @@ class RizshahWindow(QMainWindow):
             return
         self.command_input.clear()
         self._add_bubble("basit", text)
-        self._run_worker(CommandWorker(self.agent, text=text,
-                                       parent=self))
+        self._run_worker(CommandWorker(
+            self.agent, text=text,
+            conversation_id=self._conversation_id, parent=self))
 
     def _run_worker(self, worker: CommandWorker):
         self._set_busy(True)
@@ -806,6 +984,8 @@ class RizshahWindow(QMainWindow):
         status = result.get("status", "")
         self._last_intent = output.get("intent", "")
         self._last_status = status
+        if output.get("conversation_id"):
+            self._conversation_id = output["conversation_id"]
         reply = output.get("reply") or result.get("summary") or \
             "Kaam ho gaya."
         language = output.get("reply_language") or \

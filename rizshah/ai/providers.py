@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
@@ -20,7 +21,19 @@ from ..core.language import ENGLISH, ROMAN_URDU, detect_language, reply_language
 
 
 class ProviderUnavailable(RuntimeError):
-    pass
+    """kind: no_key | unauthorized | rate_limited | offline |
+    bad_response | provider_error — mapped to honest UI messages."""
+
+    def __init__(self, message, kind="provider_error"):
+        super().__init__(message)
+        self.kind = kind
+
+
+class LLMHTTPError(RuntimeError):
+    def __init__(self, status, body=""):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+        self.body = (body or "")[:300]
 
 
 @dataclass
@@ -50,8 +63,17 @@ def _default_http_post(url: str, payload: dict, headers: dict,
         url, data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", **headers},
         method="POST")
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request,
+                                    timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # Body may explain the error; it never contains our key.
+        try:
+            body = exc.read().decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        raise LLMHTTPError(exc.code, body) from exc
 
 
 class OfflineRuleProvider:
@@ -132,10 +154,16 @@ class OllamaProvider:
 
 class OpenAICompatibleProvider:
     name = "openai-compatible"
+    label = "AI provider"
 
     def __init__(self, model: str = "gpt-4o-mini",
                  base_url: str = "https://api.openai.com/v1",
-                 api_key: str | None = None, http_post=None):
+                 api_key: str | None = None, http_post=None,
+                 name: str | None = None, label: str | None = None):
+        if name:
+            self.name = name
+        if label:
+            self.label = label
         self.model = model
         self.base_url = base_url.rstrip("/")
         # Key only from environment unless a test injects a fake one.
@@ -148,33 +176,79 @@ class OpenAICompatibleProvider:
     def configured(self) -> bool:
         return bool(self._api_key)
 
-    def chat(self, messages: list[dict], language: str | None = None) -> AIResponse:
+    def _complete(self, messages: list[dict]) -> str:
+        """One chat-completions call; raises ProviderUnavailable with
+        an exact kind. The key is only ever in the Authorization
+        header — never in messages, logs or error text."""
         if not self.configured:
-            raise ProviderUnavailable(
-                "No AI API key configured. Set RIZSHAH_AI_API_KEY in the "
-                "environment, or use the free offline/Ollama provider. "
-                "RIZSHAH works without a key for tool commands.")
-        user_text = next((m.get("content", "") for m in reversed(messages)
-                          if m.get("role") == "user"), "")
-        lang = reply_language(language or detect_language(user_text))
-        payload = {"model": self.model,
-                   "messages": [{"role": "system",
-                                 "content": system_prompt(lang)}] + messages}
+            raise ProviderUnavailable("No AI API key configured.",
+                                      kind="no_key")
+        payload = {"model": self.model, "messages": messages}
         try:
             data = self._http_post(
                 f"{self.base_url}/chat/completions", payload,
                 {"Authorization": f"Bearer {self._api_key}"})
-        except Exception as exc:
+        except LLMHTTPError as exc:
+            kind = {401: "unauthorized", 403: "unauthorized",
+                    429: "rate_limited"}.get(exc.status,
+                                             "provider_error")
             raise ProviderUnavailable(
-                f"AI provider request failed ({exc}).") from exc
+                f"{self.label} HTTP {exc.status}.", kind=kind) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise ProviderUnavailable(
+                f"Cannot reach {self.label} ({exc}).",
+                kind="offline") from exc
+        except ProviderUnavailable:
+            raise
+        except Exception as exc:
+            # Mocked transports / unexpected failures: if the message
+            # carries an HTTP status, map it; else provider_error.
+            text = str(exc)
+            for code, kind in ((401, "unauthorized"),
+                               (429, "rate_limited")):
+                if str(code) in text:
+                    raise ProviderUnavailable(text, kind=kind) from exc
+            raise ProviderUnavailable(
+                f"{self.label} request failed ({exc}).",
+                kind="provider_error") from exc
         try:
             text = data["choices"][0]["message"]["content"].strip()
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ProviderUnavailable(
-                "AI provider returned an unexpected response shape.") from exc
+                f"{self.label} returned an unexpected response shape.",
+                kind="bad_response") from exc
         if not text:
-            raise ProviderUnavailable("AI provider returned an empty response.")
+            raise ProviderUnavailable(
+                f"{self.label} returned an empty response.",
+                kind="bad_response")
+        return text
+
+    def chat(self, messages: list[dict], language: str | None = None) -> AIResponse:
+        user_text = next((m.get("content", "") for m in reversed(messages)
+                          if m.get("role") == "user"), "")
+        lang = reply_language(language or detect_language(user_text))
+        text = self._complete(
+            [{"role": "system", "content": system_prompt(lang)}]
+            + messages)
         return AIResponse(text=text, provider=self.name, language=lang)
+
+    def chat_llm(self, messages: list[dict], system: str) -> str:
+        """Brain entry point: caller supplies the full system prompt
+        (language rule + tool schema). Returns raw model text."""
+        return self._complete(
+            [{"role": "system", "content": system}] + list(messages))
+
+    def test_connection(self) -> dict:
+        """Honest connectivity check for the Settings dialog."""
+        try:
+            reply = self._complete(
+                [{"role": "user", "content": "Reply with: OK"}])
+        except ProviderUnavailable as exc:
+            return {"ok": False, "kind": exc.kind,
+                    "error": str(exc), "provider": self.name,
+                    "model": self.model}
+        return {"ok": True, "kind": "ok", "reply": reply[:80],
+                "provider": self.name, "model": self.model}
 
 
 def provider_from_env(http_post=None):
@@ -192,6 +266,20 @@ def provider_from_env(http_post=None):
             base_url=os.environ.get("RIZSHAH_AI_BASE_URL",
                                     "https://api.openai.com/v1"),
             http_post=http_post)
+    return OfflineRuleProvider()
+
+
+def provider_from_config(config=None, http_post=None):
+    """Config file (Basit's laptop) wins; Groq free is the default
+    provider there. No key -> honest offline provider."""
+    from .config import PROVIDERS, load_config
+    config = config if config is not None else load_config()
+    if config.configured:
+        return OpenAICompatibleProvider(
+            model=config.model, base_url=config.base_url,
+            api_key=config.api_key, http_post=http_post,
+            name=config.provider,
+            label=PROVIDERS[config.provider]["label"])
     return OfflineRuleProvider()
 
 

@@ -133,6 +133,16 @@ def typing_indicator(frame: int) -> str:
     return _TYPING_FRAMES[frame % len(_TYPING_FRAMES)]
 
 
+def _brain_line(ai_status) -> str:
+    ai = ai_status or {}
+    if ai.get("brain_connected"):
+        return (f"Brain: {ai.get('label', 'LLM')} • "
+                f"{ai.get('model', '')} • key "
+                f"{ai.get('masked_key', '')} — kuch bhi samajhta hai")
+    return ("Brain: sirf prebuilt commands — SETTINGS mein free Groq "
+            "key lagao, phir har baat samjhega")
+
+
 def mode_content(mode: str, status: dict) -> str:
     """Real content for each mode panel — never placeholder text.
 
@@ -144,7 +154,7 @@ def mode_content(mode: str, status: dict) -> str:
     if mode == "CORE":
         lines = [
             f"RIZSHAH v{version} — Shah's Virtual Intelligent System",
-            "Brain: local Python core (intent + planner + executor)",
+            _brain_line(status.get("ai_status")),
             "Har command permission check se guzarta hai.",
             f"Last intent: {status.get('last_intent') or '—'}",
             f"Last status: {status.get('last_status') or '—'}",

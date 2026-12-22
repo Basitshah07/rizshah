@@ -1,0 +1,33 @@
+# RIZSHAH core needs NOTHING beyond the Python 3.11+ standard library.
+# The packages below are optional, per feature. Install only what you use.
+#
+# Windows HUD client:
+#   pip install PySide6
+# Production brain server mode:
+#   pip install fastapi uvicorn
+# Screenshot tool:
+#   pip install Pillow
+# Voice output (Phase 2 payload, Phase 5 playback):
+#   pip install edge-tts
+# Process listing on Windows / clipboard fallback:
+#   pip install psutil pyperclip
+PySide6>=6.6
+fastapi>=0.110
+uvicorn>=0.29
+Pillow>=10.0
+edge-tts>=6.1
+psutil>=5.9
+pyperclip>=1.8
+# Voice input (Phase 5, laptop): pip install faster-whisper sounddevice soundfile
+faster-whisper>=1.0
+sounddevice>=0.4
+soundfile>=0.12
+# Screen intelligence (Phase 6, laptop): pip install pytesseract pyautogui + Tesseract binary
+pytesseract>=0.3
+pyautogui>=0.9
+# Documents (Phase 8, optional): pip install PyMuPDF python-docx openpyxl python-pptx
+# (DOCX/XLSX/PPTX also work via stdlib fallback; only PDF needs PyMuPDF)
+PyMuPDF>=1.24
+python-docx>=1.1
+openpyxl>=3.1
+python-pptx>=0.6

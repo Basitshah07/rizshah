@@ -1,2 +1,213 @@
-# rizshah
-RIZSHAH - Personal Desktop AI Agent (Python, Jarvis-style HUD, Roman Urdu voice)
+# RIZSHAH — Shah's Virtual Intelligent System
+
+Basit's Personal Desktop AI Agent: a Python-first, Jarvis-style HUD assistant
+that understands English + Roman Urdu commands, plans tasks, asks permission
+before risky actions, executes through safe validated tools, verifies results,
+and remembers approved information.
+
+**Status (2026-12-22): Phases 1-11 built and tested (185 unittest, 1 skipped:
+Pillow present on build server so its unavailable-path test skips). v0.11.0 (packaging prep; .exe not built yet).**
+This is not yet the installable Windows app. See `docs/ROADMAP.md`.
+
+**Language rule (mandatory):** Roman Urdu in -> Roman Urdu reply AND
+Roman Urdu voice payload out (`ur-PK-AsadNeural`). English in -> English
+out (`en-GB-RyanNeural`). Never Devanagari.
+
+## What actually works now (tested)
+
+- Rule-based intent detection (English + Roman Urdu): open app, search files,
+  create folder, organize preview, system info, reminder, screenshot request,
+  list directory, file hash, close app, chat fallback.
+- Planner producing ordered tool steps.
+- Permission engine: Level 1 low / Level 2 approval / Level 3 explicit
+  confirmation. Permanent delete and arbitrary shell are forbidden tools.
+- Tool registry with typed argument validation (unknown/wrong args rejected).
+- Path guard: file tools cannot escape approved roots (traversal + symlink
+  escape rejected).
+- Safe tools: `system_info`, `list_directory`, `search_files`,
+  `create_directory` (approval-gated), `organize_preview` (moves nothing),
+  `calculate_file_hash`, `create_reminder`, `open_application` (known-apps
+  allowlist, no shell), `capture_screenshot` (needs optional Pillow),
+  `close_application` (honestly not implemented yet — refuses to force-kill).
+- SQLite memory: save/search/delete memories, reminders, audit log.
+  Passwords/API keys/tokens are refused, never stored.
+- Executor with approval gate, result verification, audit logging, and honest
+  failure reporting.
+- CLI brain demo + zero-dependency dev brain server (stdlib HTTP).
+- PySide6 HUD window code: animated core rings, code-stream visual effect,
+  mode buttons, command bar, approval popup.
+- **Phase 2:** language detection (Roman Urdu / English / Urdu script)
+  with mirrored replies for completed/approval/failure/clarification;
+  AI provider abstraction (offline rules working today, Ollama and
+  OpenAI-compatible code with mocked tests, env-only key, honest
+  fallback); conversation history in SQLite with context retrieval;
+  voice reply payloads with correct TTS voice per language
+  (NullTTS honestly reports unavailable; Edge TTS optional).
+- **Phase 3:** persisted task state machine (pending/planning/
+  awaiting_approval/running/completed/failed/cancelled/paused),
+  multi-step execution in order, progress events, approval resume by
+  task id (works across restart), cancellation, retries only for
+  low-risk idempotent tools, operation ids preventing duplicate
+  execution after interruption. Every tool command is a persisted task.
+- **Phase 4:** app discovery (injected-dir logic tested; Windows
+  registry/Program Files code platform-guarded, unverified on Windows),
+  running-process listing (psutil or Linux /proc fallback),
+  copy/move/rename (Level 2, preview mode, overwrite refusal, undo that
+  actually restores), duplicate finder by hash, large-file finder,
+  recent-files, organize-execute after approval with undo manifest,
+  clipboard get/set interface (injected backend tested; Windows ctypes
+  code unverified, honest unavailable elsewhere).
+- **Phase 5:** STT abstraction (faster-whisper optional code with
+  honest unavailable error, MockSTT), transcript normalization
+  (Urdu-script transcript still replies Roman Urdu; mixed Roman Urdu
+  preserved), push-to-talk state machine with mic indicator and
+  cancel-discards-audio, mic capture interface (sounddevice optional,
+  honest unavailable here), interruptible TTS playback controller
+  wired to VoiceReply (mock player tested; Edge TTS player optional),
+  end-to-end mocked voice loop: Roman Urdu in -> task -> Roman Urdu
+  ur-PK voice out; English likewise.
+- **Phase 6:** screenshot/OCR/window provider interfaces (Pillow,
+  Tesseract, Win32 code guarded; mocks tested), screen-text pipeline,
+  sensitive-screen guard (password/banking/payment/OTP/security
+  refused even with approval), UI click/type/scroll as Level 3
+  approval-gated validated actions (bounds-checked, target
+  description required, no blind clicking), explain-screen intent
+  (EN + "screen par kya hai") with OCR-based offline summary that
+  does not read sensitive screens back.
+- **Phase 7:** structured preferences (language, voice speed,
+  approved folders, frequent apps), project registry (e.g. RAASTA),
+  approved-folder enforcement re-scoping file tools via PathGuard,
+  pure-stdlib TF-IDF/cosine retrieval over memories + conversations
+  + projects, JSON memory export, delete, disable-memory switch
+  (blocks saving + retrieval + conversation storage), offline
+  extractive conversation summarizer, secret refusal on all writes.
+
+- **Phase 8:** web search provider abstraction (mock tested; free no-key
+  DuckDuckGo HTML provider via stdlib HTTP, live behaviour unverified
+  offline, no auth/CAPTCHA/paywall bypass), webpage text extraction with
+  SSRF guard, cited research reports with corroborated (2+ domains) vs
+  single-source/uncertain labelling, prompt-injection guard (page/document
+  instructions flagged, never executed), document extraction
+  (TXT/MD/CSV/JSON stdlib; DOCX/XLSX/PPTX optional libs + tested stdlib
+  ZIP/XML fallback; PDF needs optional PyMuPDF, honest error without it),
+  offline extractive summary + document Q&A, approval-gated Markdown
+  report writing (approved folders, never overwrites), Python traceback
+  explainer EN/Roman Urdu (never auto-edits). Intents: research/tehqeeq,
+  summarize/khulasa, debug/ye error samjhao.
+
+- **Phase 9:** scheduler core (one-time/daily/weekly, Asia/Karachi
+  recurrence math, SQLite persistence, enable/disable), due-runner that
+  auto-executes ONLY pre-approved low-risk actions and queues Level 2+
+  as approval tasks with notification records, execution history,
+  reminder firing, daily summary EN/Roman Urdu (aaj ka khulasa).
+  No hidden background tasks: automations run only when the runner is
+  invoked while RIZSHAH is open. Windows Task Scheduler XML generation
+  + guarded schtasks registration code (unverified until Windows).
+
+- **Phase 10:** security/reliability audit suite (23 tests: traversal/
+  symlink/prefix attacks, permission bypass, argument fuzzing, secret
+  leakage, injection via web/document/memory, overwrite races,
+  timeouts, bounded scans, audit completeness). Fixes shipped: tool
+  timeouts, secret redaction in audit/messages/export, bounded file
+  scan, race-safe copy/move, argument size caps.
+  See `docs/TESTING_REPORT.md` and `docs/KNOWN_ISSUES.md`.
+
+- **Phase 11 (packaging prep):** PyInstaller spec
+  (`packaging/RIZSHAH.spec`, windowed, icon), generated app icon
+  (`assets/rizshah.ico/.png`), Windows build scripts
+  (`packaging/build_windows.bat/.ps1` — venv, tests, then build),
+  GitHub Actions Windows workflow (file only, nothing pushed),
+  first-run setup logic (approved folders, language, voice checklist)
+  and bilingual `docs/INSTALLATION_GUIDE.md` + `docs/USER_GUIDE.md`.
+  Source ZIP for laptop testing is labelled source, NOT an installer.
+
+## What does NOT work yet (honest list)
+
+- **Windows installer (.exe):** NOT built yet. Packaging prep is done
+  (Phase 11); the real build needs Windows — Basit's laptop build
+  script or an approved GitHub Actions run — plus a clean-machine
+  test before it can be called ready-to-install.
+- **HUD GUI verification:** code is syntax-checked only. This build server is
+  Linux without PySide6/display, so the window has not been visually verified.
+  First check happens on Basit's laptop.
+- **LLM chat quality:** offline provider is honestly limited; Ollama /
+  OpenAI-compatible providers are code + mocked tests only until a real
+  model/key is connected on Basit's side.
+- **Voice audio:** Phase 5 loop is mock-tested end to end; no real
+  microphone/speaker audio has been recorded, synthesized, played or
+  heard on the build server. faster-whisper/sounddevice/edge-tts are
+  optional laptop installs; real mic + voice check happens there.
+- **Screen intelligence:** Phase 6 logic is mock-tested; real OCR
+  (Tesseract binary), Win32 window listing and pyautogui clicks are
+  unverified until Basit's Windows laptop.
+- **FastAPI server mode:** code included, but FastAPI is not installed on the
+  build server, so that mode is unverified. The stdlib dev server is tested.
+- **Safe close:** still honestly refuses (unsaved-work checks pending).
+  Unknown apps are refused, not guessed. Windows app discovery and
+  Windows clipboard code are platform-guarded and unverified until run
+  on Basit's laptop.
+
+## Run the brain today (no installs needed, Python 3.11+)
+
+```bash
+cd rizshah-project-folder
+python -m rizshah.cli "system info dikhao"
+python -m rizshah.cli "downloads organize karo" --root "$HOME"
+python -m rizshah.cli "AI Projects naam ka folder banao"          # asks approval
+python -m rizshah.cli --approve "AI Projects naam ka folder banao" # creates it
+python -m rizshah.cli --json "find pdf files"
+python -m rizshah.cli --voice "mera downloads organize karo"   # Roman Urdu voice payload
+python -m rizshah.cli --db data/rizshah.db "AI Projects naam ka folder banao"  # task waits
+python -m rizshah.cli --db data/rizshah.db --approve-task 1   # resume by id
+python -m rizshah.server        # dev brain server on 127.0.0.1:8765
+```
+
+## Run tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Core uses only the Python standard library: **Rs. 0 mandatory cost**, no API
+key, no card.
+
+## Optional dependencies (later phases)
+
+```bash
+pip install PySide6        # Windows HUD client
+pip install fastapi uvicorn  # production brain server mode
+pip install Pillow         # screenshot tool
+pip install edge-tts       # voice synthesis/playback
+pip install PyMuPDF        # PDF reading (Phase 8; DOCX/XLSX/PPTX work without installs)
+pip install faster-whisper sounddevice soundfile  # voice input (mic)
+pip install pytesseract pyautogui  # OCR + UI actions (+ Tesseract binary)
+pip install psutil pyperclip  # processes / clipboard fallback
+```
+
+Windows client (after installing PySide6 on the laptop):
+
+```powershell
+python -m rizshah.client
+```
+
+## Architecture
+
+```
+rizshah/
+  core/     intent, language mirroring, planner, permissions, registry,
+            executor, path guard, persisted task engine
+  ai/       provider abstraction (offline / Ollama / OpenAI-compatible)
+  voice/    STT + push-to-talk + TTS playback (optional deps guarded)
+  screen/   screenshot/OCR/windows, sensitive guard, UI actions, explain
+  memory/   SQLite store + TF-IDF retrieval, preferences, projects,
+            export/delete/disable, summarizer
+  tools/    safe local + desktop tools (allowlisted, path-guarded, no shell)
+  server/   FastAPI app (optional) + stdlib dev server
+  client/   PySide6 Jarvis HUD (animated rings, code stream, command bar)
+tests/      unittest suite (stdlib only)
+docs/       ROADMAP.md, SECURITY.md
+```
+
+The brain can run on a server; the Windows client executes local actions on
+Basit's laptop after local approval. A server alone cannot control the laptop
+— the client bridge is what makes desktop control real and safe.

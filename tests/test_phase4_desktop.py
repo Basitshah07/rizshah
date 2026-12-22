@@ -67,7 +67,7 @@ class DesktopToolTests(unittest.TestCase):
     def test_running_processes_honest_source(self):
         result = list_running_processes(limit=10)
         self.assertTrue(result["ok"], result)
-        self.assertIn(result["source"], ("psutil", "procfs"))
+        self.assertIn(result["source"], ("psutil", "procfs", "tasklist"))
         self.assertGreater(result["count"], 0)
 
     # -- mutation + preview + overwrite + undo -------------------------------

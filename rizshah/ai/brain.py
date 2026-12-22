@@ -147,10 +147,13 @@ def parse_tool_call(text: str, registry) -> dict | None:
             "say": say.strip() if isinstance(say, str) else ""}
 
 
-def error_message(kind: str, language: str, provider_label: str = "") -> str:
+def error_message(kind: str, language: str, provider_label: str = "",
+                  status=None, detail: str = "") -> str:
     """Honest, exact failure + fix, in Basit's language."""
     label = provider_label or "AI provider"
     ru = reply_language(language) == ROMAN_URDU
+    code = f" (HTTP {status})" if status is not None else ""
+    said = f" Provider ne kaha: {detail[:200]}" if detail else ""
     messages = {
         "no_key": (
             "Basit, AI brain ki key abhi lagi nahi hai. Upar SETTINGS "
@@ -162,26 +165,40 @@ def error_message(kind: str, language: str, provider_label: str = "") -> str:
             "free Groq key (console.groq.com/keys, no payment). "
             "Prebuilt commands keep working meanwhile."),
         "unauthorized": (
-            f"Basit, {label} ne key reject kar di (401) — brain "
+            f"Basit, {label} ne key reject kar di{code} — brain "
             "connect NAHI hua, key ghalat, adhoori ya expire ho "
-            "gayi lagti hai. Theek karne ke steps: "
+            f"gayi lagti hai.{said} Theek karne ke steps: "
             "console.groq.com/keys kholo, nayi key banao, poori "
             "copy karo, phir SETTINGS mein purani key mita kar "
             "nayi paste karke Save karo — Save par main khud live "
             "test karke bataunga ke connect hua ya nahi. Tab tak "
             "pehle walay commands chaltay rahenge.",
-            f"Basit, {label} rejected the key (401) — the brain is "
+            f"Basit, {label} rejected the key{code} — the brain is "
             "NOT connected; the key looks wrong, incomplete or "
             "expired. Fix: open console.groq.com/keys, create a "
             "fresh key, copy it fully, then in SETTINGS replace "
             "the old key and Save — Save runs a live test and "
             "reports honestly. Prebuilt commands keep working "
             "meanwhile."),
+        "blocked": (
+            f"Basit, {label} tak request pohanchne se pehle rok "
+            f"di gayi{code} — ye key ka masla nahi lagta, aksar "
+            "provider ke samne laga Cloudflare/region check rok "
+            f"deta hai.{said} Internet/VPN check karke dobara "
+            "bolo; masla rahe to SETTINGS mein Test Connection "
+            "karke 'Copy diagnostic' wali line Muse ko bhej do. "
+            "Tab tak pehle walay commands chaltay rahenge.",
+            f"Basit, the request to {label} was blocked{code} "
+            "before/at the provider — likely Cloudflare/region, "
+            f"your key may be fine.{said} Check internet/VPN and "
+            "try again; if it persists, run Test Connection in "
+            "SETTINGS and send Muse the 'Copy diagnostic' line. "
+            "Prebuilt commands keep working meanwhile."),
         "rate_limited": (
-            f"Basit, {label} ki free limit is waqt full ho gayi hai "
-            "(429). Thodi dair baad dobara try karo; pehle walay "
+            f"Basit, {label} ki free limit is waqt full ho gayi hai"
+            f"{code}. Thodi dair baad dobara try karo; pehle walay "
             "commands abhi bhi chaltay hain.",
-            f"Basit, {label} rate limit hit (429) — the free quota "
+            f"Basit, {label} rate limit hit{code} — the free quota "
             "is used up for now. Try again a bit later; prebuilt "
             "commands still work."),
         "offline": (

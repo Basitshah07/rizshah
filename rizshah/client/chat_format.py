@@ -146,9 +146,18 @@ def _brain_line(ai_status) -> str:
         return (f"Brain: CONNECTED ✓ {label} • {model} • key "
                 f"{masked} — live test pass, kuch bhi samajhta hai")
     if state == "key_rejected":
+        code = ai.get("last_test_status")
+        code = f" (HTTP {code})" if code is not None else ""
         return (f"Brain: NOT CONNECTED ✗ {label} ne key reject kar "
-                f"di (401) • key {masked} — SETTINGS mein nayi key "
+                f"di{code} • key {masked} — SETTINGS mein nayi key "
                 "lagao (console.groq.com/keys se poori copy karke)")
+    if state == "blocked":
+        code = ai.get("last_test_status")
+        code = f" (HTTP {code})" if code is not None else ""
+        return (f"Brain: NOT CONNECTED ✗ {label} tak request rok "
+                f"di gayi{code} • key {masked} — key ka masla "
+                "nahi lagta (Cloudflare/region), SETTINGS mein "
+                "Test + Copy diagnostic karo")
     if state == "test_failed":
         return (f"Brain: NOT CONNECTED ✗ {label} • {model} • key "
                 f"{masked} — aakhri test fail hua "

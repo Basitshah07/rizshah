@@ -238,3 +238,13 @@ permission/approval gate.
   gaya", and the CORE panel shows the last live result
   (connected / key rejected / test failed / not tested) instead of
   mere key presence.
+- v0.13.2 Cloudflare-403 fix (Basit: proper key from the official
+  site still "didn't work"): requests now send a RIZSHAH
+  User-Agent + Accept header (urllib's default Python-urllib UA is
+  commonly blocked by Cloudflare in front of api.groq.com, 403
+  error 1010), 401 (key genuinely rejected) is distinguished from
+  403 (request blocked — key may be fine) everywhere, messages
+  show the ACTUAL HTTP status plus a sanitized provider error
+  snippet (never a hardcoded number), and Settings has a
+  "Copy diagnostic" line (provider/model/status/kind/masked key)
+  to paste to Muse.

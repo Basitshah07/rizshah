@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -21,12 +22,44 @@ from ..core.language import ENGLISH, ROMAN_URDU, detect_language, reply_language
 
 
 class ProviderUnavailable(RuntimeError):
-    """kind: no_key | unauthorized | rate_limited | offline |
-    bad_response | provider_error — mapped to honest UI messages."""
+    """kind: no_key | unauthorized (401, key genuinely rejected) |
+    blocked (403, request blocked before/at provider — Cloudflare /
+    region, key may be fine) | rate_limited | offline |
+    bad_response | provider_error — mapped to honest UI messages.
+    status/detail carry the ACTUAL HTTP status and a sanitized
+    snippet of the provider error body, never a guessed number."""
 
-    def __init__(self, message, kind="provider_error"):
+    def __init__(self, message, kind="provider_error", status=None,
+                 detail=""):
         super().__init__(message)
         self.kind = kind
+        self.status = status
+        self.detail = detail
+
+
+# v0.13.2: urllib's default "Python-urllib/x.y" User-Agent is
+# commonly blocked by Cloudflare in front of api.groq.com (403,
+# error 1010) even with a perfectly valid key. Identify honestly
+# as RIZSHAH instead.
+USER_AGENT = ("RIZSHAH/0.13.2 (Windows; "
+              "+https://github.com/Basitshah07/rizshah)")
+
+
+def sanitize_error_body(body: str, api_key: str | None = None,
+                        cap: int = 200) -> str:
+    """Short, safe snippet of a provider error body for display /
+    screenshot diagnostics: strip anything key-like, collapse
+    whitespace (Cloudflare HTML pages become one line), cap length."""
+    text = body or ""
+    if api_key:
+        text = text.replace(api_key, "[key hidden]")
+    text = re.sub(r"(?i)bearer\s+\S+", "Bearer [hidden]", text)
+    text = re.sub(r"\b(?:gsk_|xai-|sk-)[A-Za-z0-9_\-]{6,}",
+                  "[key hidden]", text)
+    text = re.sub(r"\b[A-Za-z0-9_\-]{40,}\b", "[token hidden]", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:cap]
 
 
 class LLMHTTPError(RuntimeError):
@@ -61,7 +94,9 @@ def _default_http_post(url: str, payload: dict, headers: dict,
                        timeout: float = 30.0) -> dict:
     request = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", **headers},
+        headers={"Content-Type": "application/json",
+                 "User-Agent": USER_AGENT,
+                 "Accept": "application/json", **headers},
         method="POST")
     try:
         with urllib.request.urlopen(request,
@@ -189,11 +224,16 @@ class OpenAICompatibleProvider:
                 f"{self.base_url}/chat/completions", payload,
                 {"Authorization": f"Bearer {self._api_key}"})
         except LLMHTTPError as exc:
-            kind = {401: "unauthorized", 403: "unauthorized",
+            # 401 = key genuinely rejected. 403 = request blocked
+            # (Cloudflare/region) — the key may be perfectly fine;
+            # never report it as a bad key (v0.13.2).
+            kind = {401: "unauthorized", 403: "blocked",
                     429: "rate_limited"}.get(exc.status,
                                              "provider_error")
+            detail = sanitize_error_body(exc.body, self._api_key)
             raise ProviderUnavailable(
-                f"{self.label} HTTP {exc.status}.", kind=kind) from exc
+                f"{self.label} HTTP {exc.status}.", kind=kind,
+                status=exc.status, detail=detail) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ProviderUnavailable(
                 f"Cannot reach {self.label} ({exc}).",
@@ -205,9 +245,14 @@ class OpenAICompatibleProvider:
             # carries an HTTP status, map it; else provider_error.
             text = str(exc)
             for code, kind in ((401, "unauthorized"),
+                               (403, "blocked"),
                                (429, "rate_limited")):
                 if str(code) in text:
-                    raise ProviderUnavailable(text, kind=kind) from exc
+                    raise ProviderUnavailable(
+                        text, kind=kind, status=code,
+                        detail=sanitize_error_body(text,
+                                                   self._api_key)
+                    ) from exc
             raise ProviderUnavailable(
                 f"{self.label} request failed ({exc}).",
                 kind="provider_error") from exc
@@ -244,9 +289,14 @@ class OpenAICompatibleProvider:
             reply = self._complete(
                 [{"role": "user", "content": "Reply with: OK"}])
         except ProviderUnavailable as exc:
+            from .config import diagnostic_line, mask_key
             return {"ok": False, "kind": exc.kind,
                     "error": str(exc), "provider": self.name,
-                    "model": self.model}
+                    "model": self.model, "status": exc.status,
+                    "detail": exc.detail,
+                    "diagnostic": diagnostic_line(
+                        self.name, self.model, exc.status, exc.kind,
+                        exc.detail, mask_key(self._api_key or ""))}
         return {"ok": True, "kind": "ok", "reply": reply[:80],
                 "provider": self.name, "model": self.model}
 

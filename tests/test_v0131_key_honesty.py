@@ -113,7 +113,8 @@ class ValidateKeyTests(unittest.TestCase):
 
 class ConnectionErrorTextTests(unittest.TestCase):
     def test_unauthorized_exact_steps_never_claims_connected(self):
-        text = connection_error_text("groq", "unauthorized")
+        text = connection_error_text("groq", "unauthorized",
+                                     status=401)
         self.assertIn("401", text)
         self.assertIn("CONNECT NAHI", text)
         self.assertIn("console.groq.com/keys", text)
@@ -294,7 +295,8 @@ class CorePanelStatusTests(unittest.TestCase):
     def test_each_state_wording(self):
         self.assertIn("CONNECTED ✓",
                       self.core(self.base("connected")))
-        rejected = self.core(self.base("key_rejected"))
+        rejected = self.core(self.base("key_rejected",
+                                       last_test_status=401))
         self.assertIn("NOT CONNECTED", rejected)
         self.assertIn("401", rejected)
         failed = self.core(self.base("test_failed",

@@ -81,30 +81,65 @@ def validate_key(provider: str, key: str) -> tuple[bool, str, str]:
     return True, cleaned, ""
 
 
+def diagnostic_line(provider: str, model: str, status, kind: str,
+                    detail: str = "", masked_key: str = "") -> str:
+    """One plain-text line Basit can copy/paste to Muse with the
+    REAL reason (actual status + sanitized provider body snippet).
+    Masked key only — never the real key."""
+    info = PROVIDERS.get(provider) or PROVIDERS[DEFAULT_PROVIDER]
+    parts = [f"RIZSHAH diagnostic: provider={provider} "
+             f"({info['label']})", f"model={model}",
+             f"http_status={status if status is not None else 'none'}",
+             f"kind={kind}", f"key={masked_key or '(masked)'}"]
+    if detail:
+        parts.append(f"provider_said={detail[:200]}")
+    return " | ".join(parts)
+
+
 def connection_error_text(provider: str, kind: str,
-                          error: str = "") -> str:
+                          error: str = "", status=None,
+                          detail: str = "") -> str:
     """Exact bilingual failure + fix for Settings test/save. Never
-    claims a connection that a live test did not prove."""
+    claims a connection that a live test did not prove, and never
+    prints a status number that was not actually received
+    (v0.13.2: a Cloudflare 403 was being shown as "401")."""
     info = PROVIDERS.get(provider) or PROVIDERS[DEFAULT_PROVIDER]
     label = info["label"]
     site = info["key_url"].removeprefix("https://")
+    code = f" (HTTP {status})" if status is not None else ""
+    said = f" Provider ne kaha: {detail[:200]}" if detail else ""
     if kind == "unauthorized":
         return (
-            f"✗ {label} ne key reject kar di (401) — brain CONNECT "
+            f"✗ {label} ne key reject kar di{code} — brain CONNECT "
             "NAHI hua. Key ghalat, adhoori ya expire ho gayi lagti "
-            f"hai. Theek karne ke steps: 1) {site} kholo, "
+            f"hai.{said} Theek karne ke steps: 1) {site} kholo, "
             "2) nayi key banao (Create API Key), 3) poori key copy "
             "karo — shuru se aakhir tak, 4) yahan purani key mita "
             "kar nayi paste karo, 5) Save dabao, main khud test "
-            "karke bataunga. (English: key rejected, 401 — create "
-            "a fresh key, copy it fully, paste it here and Save.)")
+            "karke bataunga. (English: key rejected"
+            f"{code} — create a fresh key, copy it fully, paste "
+            "it here and Save.)")
+    if kind == "blocked":
+        return (
+            f"✗ {label} tak request pohanchne se pehle rok di gayi"
+            f"{code} — ye key ka masla NAHI lagta, aksar provider "
+            "ke samne laga Cloudflare/region check aisi request "
+            f"rok deta hai.{said} Brain CONNECT NAHI hua. Key "
+            "dobara banane ki zaroorat nahi — pehle internet/VPN "
+            "check karke Test Connection dobara dabao; masla "
+            "rahe to neeche 'Copy diagnostic' dabaa kar woh line "
+            "Muse ko bhej do, asal wajah usi mein hogi. "
+            f"(English: request blocked{code} before/at the "
+            "provider — likely Cloudflare/region, your key may be "
+            "fine. Copy the diagnostic line and send it to "
+            "Muse.)")
     if kind == "rate_limited":
         return (
-            f"✗ {label} ki limit is waqt full hai (429) — key theek "
-            "ho sakti hai lekin abhi test pass nahi hua, is liye "
-            "brain ko connected nahi keh sakta. Thodi dair baad "
-            "Test Connection dobara dabao. (English: rate limited, "
-            "429 — wait a bit and test again.)")
+            f"✗ {label} ki limit is waqt full hai{code} — key "
+            "theek ho sakti hai lekin abhi test pass nahi hua, "
+            "is liye brain ko connected nahi keh sakta. Thodi "
+            "dair baad Test Connection dobara dabao. (English: "
+            f"rate limited{code} — wait a bit and test again.)")
     if kind == "offline":
         return (
             "✗ Internet se rabta nahi ho raha, is liye test pass "
@@ -116,13 +151,14 @@ def connection_error_text(provider: str, kind: str,
         return (
             "✗ Key lagi hi nahi hai. Pehle key paste karo, phir "
             "Save/Test dabao. (English: no key entered yet.)")
-    detail = f" Detail: {error}" if error else ""
+    detail_text = f" Detail: {error}" if error else ""
     return (
-        f"✗ Test pass nahi hua ({kind}) — brain CONNECT NAHI hua."
-        f"{detail} Thodi dair baad dobara try karo; masla rahe to "
-        "SETTINGS mein provider aur model ka naam check karo. "
-        "(English: the live test did not pass, so the brain is "
-        "not connected.)")
+        f"✗ Test pass nahi hua ({kind}){code} — brain CONNECT "
+        f"NAHI hua.{said}{detail_text} Thodi dair baad dobara "
+        "try karo; masla rahe to SETTINGS mein provider aur "
+        "model ka naam check karo, ya 'Copy diagnostic' wali "
+        "line Muse ko bhej do. (English: the live test did "
+        "not pass, so the brain is not connected.)")
 
 
 @dataclass

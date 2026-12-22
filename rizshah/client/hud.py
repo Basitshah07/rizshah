@@ -44,8 +44,8 @@ except ImportError as exc:  # clear, honest failure
 from .. import __version__
 from ..app import Rizshah
 from ..ai.config import (PROVIDERS, AIConfig, clean_api_key,
-                         connection_error_text, setup_hint_text,
-                         validate_key)
+                         connection_error_text, diagnostic_line,
+                         setup_hint_text, validate_key)
 from ..voice.live import (LiveVoiceInput, LiveVoiceOutput,
                           VoiceUnavailable, voice_dependency_status)
 from .chat_format import (MODES, QUICK_CHIPS, CoreState,
@@ -519,6 +519,17 @@ class SettingsDialog(QDialog):
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
         layout.addLayout(row)
+        # v0.13.2: one copyable line with the REAL failure reason
+        # (actual HTTP status + provider body snippet, masked key)
+        # so Basit can paste it to Muse instead of guessing.
+        self.copy_diag_button = QPushButton("Copy diagnostic")
+        self.copy_diag_button.setToolTip(
+            "Aakhri test ki asal wajah ek line mein copy karo — "
+            "Muse ko bhejne ke liye")
+        self.copy_diag_button.clicked.connect(self._copy_diagnostic)
+        self.copy_diag_button.setEnabled(False)
+        layout.addWidget(self.copy_diag_button)
+        self._last_diagnostic = ""
         self._worker = None
 
     def _provider_changed(self):
@@ -537,13 +548,12 @@ class SettingsDialog(QDialog):
             return ("✓ Brain CONNECTED hai — live test pass ho "
                     f"chuka hai ({status['label']}, key "
                     f"{status['masked_key']}).")
-        if state == "key_rejected":
-            return connection_error_text(status["provider"],
-                                         "unauthorized")
-        if state == "test_failed":
+        if state in ("key_rejected", "blocked", "test_failed"):
             return connection_error_text(
                 status["provider"],
-                status.get("last_test_kind") or "provider_error")
+                status.get("last_test_kind") or "provider_error",
+                status=status.get("last_test_status"),
+                detail=status.get("last_test_detail", ""))
         if state == "not_tested":
             return ("Key save hai lekin is session mein live test "
                     "nahi hua — connected ka daawa test pass "
@@ -599,6 +609,26 @@ class SettingsDialog(QDialog):
             "test se hoga.")
         self._run_test(config, "test")
 
+    def _remember_diagnostic(self, result: dict):
+        diag = result.get("diagnostic") or diagnostic_line(
+            result.get("provider") or
+            self.provider_box.currentData(),
+            result.get("model") or self.model_input.text().strip(),
+            result.get("status"), result.get("kind", ""),
+            result.get("detail", ""),
+            self.agent.ai_config.masked_key())
+        self._last_diagnostic = diag
+        self.copy_diag_button.setEnabled(True)
+
+    def _copy_diagnostic(self):
+        if not self._last_diagnostic:
+            return
+        QApplication.clipboard().setText(self._last_diagnostic)
+        self.status_label.setText(
+            "✓ Diagnostic line copy ho gayi — Muse ko chat mein "
+            "paste kar do, asal wajah usi mein hai:\n"
+            + self._last_diagnostic)
+
     def _test_done(self, result: dict):
         self._set_busy(False)
         provider = result.get("provider") or \
@@ -613,10 +643,13 @@ class SettingsDialog(QDialog):
             else:
                 # Stay open: key is saved but NOT connected, and
                 # the exact fix is right here to act on.
+                self._remember_diagnostic(result)
                 self.status_label.setText(
                     connection_error_text(
                         provider, result.get("kind", ""),
-                        result.get("error", ""))
+                        result.get("error", ""),
+                        status=result.get("status"),
+                        detail=result.get("detail", ""))
                     + "\nKey save ho chuki hai lekin brain "
                     "CONNECT NAHI hua. Key theek karke dobara "
                     "Save + Test dabao, ya Cancel se band karo — "
@@ -629,9 +662,12 @@ class SettingsDialog(QDialog):
                 "hai. Save + Test dabao to key save karke dobara "
                 "confirm kar dunga.")
         else:
+            self._remember_diagnostic(result)
             self.status_label.setText(connection_error_text(
                 provider, result.get("kind", ""),
-                result.get("error", "")))
+                result.get("error", ""),
+                status=result.get("status"),
+                detail=result.get("detail", "")))
 
     def _save(self):
         config = self._collect()
@@ -912,7 +948,11 @@ class RizshahWindow(QMainWindow):
                 + connection_error_text(
                     outcome.get("provider", status["provider"]),
                     result.get("kind", "provider_error"),
-                    result.get("error", ""))
+                    result.get("error", ""),
+                    status=result.get("status"),
+                    detail=result.get("detail", ""))
+                + ("\nDiagnostic: " + result["diagnostic"]
+                   if result.get("diagnostic") else "")
                 + "\nTab tak pehle walay commands chaltay "
                 "rahengay.")
         self._refresh_mode_info()

@@ -79,6 +79,8 @@ class Rizshah:
             "provider": config.provider,
             "model": config.model,
             "masked_key": config.masked_key(),
+            "status": result.get("status"),
+            "detail": result.get("detail", ""),
         }
 
     def ai_status(self) -> dict:
@@ -97,6 +99,8 @@ class Rizshah:
                 state = "connected"
             elif last.get("kind") == "unauthorized":
                 state = "key_rejected"
+            elif last.get("kind") == "blocked":
+                state = "blocked"
             else:
                 state = "test_failed"
         status["brain_state"] = state
@@ -105,6 +109,10 @@ class Rizshah:
         status["brain_connected"] = state == "connected"
         status["last_test_kind"] = (self._ai_last_test or {}).get(
             "kind", "")
+        status["last_test_status"] = (self._ai_last_test or {}).get(
+            "status")
+        status["last_test_detail"] = (self._ai_last_test or {}).get(
+            "detail", "")
         return status
 
     def apply_ai_config(self, config) -> dict:
@@ -281,10 +289,14 @@ class Rizshah:
                 # panel may never keep claiming "connected".
                 self._record_ai_test(
                     self.ai_config,
-                    {"ok": False, "kind": exc.kind})
+                    {"ok": False, "kind": exc.kind,
+                     "status": getattr(exc, "status", None),
+                     "detail": getattr(exc, "detail", "")})
                 reply = error_message(
                     exc.kind, language,
-                    provider_label=getattr(self.provider, "label", ""))
+                    provider_label=getattr(self.provider, "label", ""),
+                    status=getattr(exc, "status", None),
+                    detail=getattr(exc, "detail", ""))
                 result_dict["summary"] = reply
                 result_dict["error_kind"] = exc.kind
             else:

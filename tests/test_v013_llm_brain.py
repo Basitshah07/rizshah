@@ -195,10 +195,12 @@ class BrainPromptAndParsingTests(unittest.TestCase):
             self.assertIsNone(parse_tool_call(text, registry), text)
 
     def test_error_messages_bilingual_and_exact(self):
-        ru = error_message("rate_limited", "roman_urdu", "Groq")
+        ru = error_message("rate_limited", "roman_urdu", "Groq",
+                           status=429)
         self.assertIn("429", ru)
         self.assertIn("Basit", ru)
-        en = error_message("unauthorized", "english", "Groq")
+        en = error_message("unauthorized", "english", "Groq",
+                           status=401)
         self.assertIn("401", en)
         self.assertIn("SETTINGS", en)
 

@@ -43,7 +43,9 @@ except ImportError as exc:  # clear, honest failure
 
 from .. import __version__
 from ..app import Rizshah
-from ..ai.config import PROVIDERS, AIConfig, setup_hint_text
+from ..ai.config import (PROVIDERS, AIConfig, clean_api_key,
+                         connection_error_text, setup_hint_text,
+                         validate_key)
 from ..voice.live import (LiveVoiceInput, LiveVoiceOutput,
                           VoiceUnavailable, voice_dependency_status)
 from .chat_format import (MODES, QUICK_CHIPS, CoreState,
@@ -450,6 +452,11 @@ class SettingsDialog(QDialog):
     def __init__(self, agent, parent=None):
         super().__init__(parent)
         self.agent = agent
+        # {"saved": bool, "test": result|None, "provider": str}
+        # Window reads this even if user Cancels after a failed
+        # save-test, so the chat bubble stays honest either way.
+        self.outcome = None
+        self._pending_purpose = "test"
         self.setWindowTitle("RIZSHAH — AI Brain Settings")
         self.setMinimumWidth(520)
         self.setStyleSheet(STYLE)
@@ -493,9 +500,7 @@ class SettingsDialog(QDialog):
         self.model_input = QLineEdit(current.model)
         layout.addWidget(self.model_input)
 
-        self.status_label = QLabel(
-            "Brain connected hai." if current.configured else
-            "Abhi key nahi lagi — sirf prebuilt commands chaltay hain.")
+        self.status_label = QLabel(self._initial_status_text())
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
@@ -503,10 +508,13 @@ class SettingsDialog(QDialog):
         self.test_button = QPushButton("Test Connection")
         self.test_button.clicked.connect(self._test)
         row.addWidget(self.test_button)
-        save_button = QPushButton("Save")
-        save_button.setObjectName("send")
-        save_button.clicked.connect(self._save)
-        row.addWidget(save_button)
+        self.save_button = QPushButton("Save + Test")
+        self.save_button.setObjectName("send")
+        self.save_button.setToolTip(
+            "Key save karke foran live test hoga — connected ka "
+            "daawa sirf test pass honay par")
+        self.save_button.clicked.connect(self._save)
+        row.addWidget(self.save_button)
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
@@ -520,8 +528,33 @@ class SettingsDialog(QDialog):
         if self.model_input.text().strip() in defaults | {""}:
             self.model_input.setText(PROVIDERS[key]["default_model"])
 
+    def _initial_status_text(self) -> str:
+        """Honest opening status from the last LIVE result — key
+        presence alone never reads as 'connected' (v0.13.1)."""
+        status = self.agent.ai_status()
+        state = status.get("brain_state", "no_key")
+        if state == "connected":
+            return ("✓ Brain CONNECTED hai — live test pass ho "
+                    f"chuka hai ({status['label']}, key "
+                    f"{status['masked_key']}).")
+        if state == "key_rejected":
+            return connection_error_text(status["provider"],
+                                         "unauthorized")
+        if state == "test_failed":
+            return connection_error_text(
+                status["provider"],
+                status.get("last_test_kind") or "provider_error")
+        if state == "not_tested":
+            return ("Key save hai lekin is session mein live test "
+                    "nahi hua — connected ka daawa test pass "
+                    "honay par hi hoga. Test Connection dabao.")
+        return ("Abhi key nahi lagi — sirf prebuilt commands "
+                "chaltay hain.")
+
     def _collect(self) -> AIConfig:
-        key = self.key_input.text().strip()
+        # Paste hygiene: spaces/newlines from copying are removed
+        # before anything else sees the key.
+        key = clean_api_key(self.key_input.text())
         if not key and self.agent.ai_config.configured and \
                 self.provider_box.currentData() == \
                 self.agent.ai_config.provider:
@@ -530,48 +563,93 @@ class SettingsDialog(QDialog):
                         model=self.model_input.text().strip(),
                         api_key=key)
 
-    def _test(self):
-        config = self._collect()
+    def _validated(self, config: AIConfig) -> bool:
+        """Prefix gate: wrong/incomplete copy is explained and
+        NOT saved, instead of becoming a confusing 401 later."""
         if not config.configured:
             self.status_label.setText(
-                "Pehle key paste karo, phir Test dabao.")
-            return
-        self.test_button.setEnabled(False)
-        self.status_label.setText("Test ho raha hai…")
+                "Key khaali hai — free key console.groq.com/keys "
+                "se lao, paste karo, phir Save + Test dabao.")
+            return False
+        ok, cleaned, error = validate_key(config.provider,
+                                          config.api_key)
+        if not ok:
+            self.status_label.setText("✗ " + error)
+            return False
+        config.api_key = cleaned
+        return True
+
+    def _set_busy(self, busy: bool):
+        self.test_button.setEnabled(not busy)
+        self.save_button.setEnabled(not busy)
+
+    def _run_test(self, config: AIConfig, purpose: str):
+        self._pending_purpose = purpose
+        self._set_busy(True)
         self._worker = SettingsTestWorker(self.agent, config, self)
         self._worker.done.connect(self._test_done)
         self._worker.start()
 
+    def _test(self):
+        config = self._collect()
+        if not self._validated(config):
+            return
+        self.status_label.setText(
+            "Live test ho raha hai… connected ka faisla isi "
+            "test se hoga.")
+        self._run_test(config, "test")
+
     def _test_done(self, result: dict):
-        self.test_button.setEnabled(True)
+        self._set_busy(False)
+        provider = result.get("provider") or \
+            self.provider_box.currentData()
+        if self._pending_purpose == "save":
+            if self.outcome is not None:
+                self.outcome["test"] = result
+            if result.get("ok"):
+                self.status_label.setText(
+                    "✓ Live test pass — brain CONNECTED hai.")
+                self.accept()
+            else:
+                # Stay open: key is saved but NOT connected, and
+                # the exact fix is right here to act on.
+                self.status_label.setText(
+                    connection_error_text(
+                        provider, result.get("kind", ""),
+                        result.get("error", ""))
+                    + "\nKey save ho chuki hai lekin brain "
+                    "CONNECT NAHI hua. Key theek karke dobara "
+                    "Save + Test dabao, ya Cancel se band karo — "
+                    "chat mein bhi yehi sach likha jayega.")
+            return
         if result.get("ok"):
             self.status_label.setText(
-                f"✓ Connection theek hai — {result.get('provider')} / "
-                f"{result.get('model')} jawab de raha hai. Ab Save "
-                "dabao.")
+                f"✓ Live test pass — {provider} / "
+                f"{result.get('model')} asal mein jawab de raha "
+                "hai. Save + Test dabao to key save karke dobara "
+                "confirm kar dunga.")
         else:
-            hints = {
-                "unauthorized": "Key ghalat lagti hai (401) — dobara "
-                                "copy karke paste karo.",
-                "rate_limited": "Free limit full hai (429) — thodi "
-                                "dair baad try karo.",
-                "offline": "Internet nahi mil raha — connection "
-                           "check karo.",
-            }
-            self.status_label.setText(
-                "✗ Test fail: " + hints.get(
-                    result.get("kind"),
-                    result.get("error", "unknown error")))
+            self.status_label.setText(connection_error_text(
+                provider, result.get("kind", ""),
+                result.get("error", "")))
 
     def _save(self):
         config = self._collect()
-        if not config.configured:
-            self.status_label.setText(
-                "Key khaali hai — free key console.groq.com/keys se "
-                "lao, paste karo, phir Save.")
+        if not self._validated(config):
+            return  # explained above; nothing saved
+        try:
+            self.agent.apply_ai_config(config)
+        except ValueError as exc:  # prefix gate, defence in depth
+            self.status_label.setText("✗ " + str(exc))
             return
-        self.agent.apply_ai_config(config)
-        self.accept()
+        self.outcome = {"saved": True, "test": None,
+                        "provider": config.provider}
+        # Saving proves nothing — run the live test NOW and only
+        # its success may produce a "connect ho gaya" claim.
+        self.status_label.setText(
+            "Key save ho gayi — ab live test ho raha hai. "
+            "Connected ka daawa sirf test pass honay par karunga…")
+        self._run_test(config, "save")
 
 
 class RizshahWindow(QMainWindow):
@@ -630,7 +708,7 @@ class RizshahWindow(QMainWindow):
             "Mic dabaa kar bolo ya neeche command likho — Roman Urdu "
             "mein bolo ge to Roman Urdu mein hi jawab dunga, awaaz "
             "ke saath.")
-        if not self.agent.ai_status()["brain_connected"]:
+        if self.agent.ai_status().get("brain_state") == "no_key":
             self._add_bubble("system", setup_hint_text())
         self.command_input.setFocus()
 
@@ -809,16 +887,35 @@ class RizshahWindow(QMainWindow):
 
     def _open_settings(self):
         dialog = SettingsDialog(self.agent, self)
-        if dialog.exec() == QDialog.Accepted:
-            status = self.agent.ai_status()
+        dialog.exec()
+        outcome = dialog.outcome or {}
+        if not outcome.get("saved"):
+            return
+        status = self.agent.ai_status()
+        result = outcome.get("test") or {}
+        if result.get("ok") and status["brain_connected"]:
+            # Earned claim: a live test just succeeded.
             self._add_bubble(
                 "rizshah",
                 f"Ho gaya Basit. AI brain connect ho gaya hai — "
-                f"{status['label']}, model {status['model']}, key "
-                f"{status['masked_key']}. Ab jo marzi bolo, Roman "
-                "Urdu mein bolo ge to Roman Urdu mein hi jawab "
-                "dunga.")
-            self._refresh_mode_info()
+                f"live test pass, {status['label']}, model "
+                f"{status['model']}, key {status['masked_key']}. "
+                "Ab jo marzi bolo, Roman Urdu mein bolo ge to "
+                "Roman Urdu mein hi jawab dunga.")
+        else:
+            # Saved but NOT connected — say exactly that, with
+            # the fix, never a false "connect ho gaya".
+            self._add_bubble(
+                "rizshah",
+                "Basit, key save ho gayi hai lekin AI brain "
+                "CONNECT NAHI hua — live test pass nahi hua.\n"
+                + connection_error_text(
+                    outcome.get("provider", status["provider"]),
+                    result.get("kind", "provider_error"),
+                    result.get("error", ""))
+                + "\nTab tak pehle walay commands chaltay "
+                "rahengay.")
+        self._refresh_mode_info()
 
     def _toggle_mute(self):
         self.muted = not self.muted

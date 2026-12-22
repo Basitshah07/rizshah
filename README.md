@@ -230,3 +230,11 @@ permission/approval gate.
   (`%APPDATA%\RIZSHAH\config.json`), masked in the UI, never
   committed or logged. No key = prebuilt commands + honest setup
   guidance.
+- v0.13.1 honesty fix (Basit's laptop screenshot: Save claimed
+  "connected", Groq then returned 401): pasted keys are cleaned of
+  all whitespace, wrong-prefix keys (`gsk_` Groq / `xai-` Grok)
+  are refused before saving with an explanation, Save runs a live
+  test automatically and only its success may claim "connect ho
+  gaya", and the CORE panel shows the last live result
+  (connected / key rejected / test failed / not tested) instead of
+  mere key presence.

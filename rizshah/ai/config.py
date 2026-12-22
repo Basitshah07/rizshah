@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,7 @@ PROVIDERS = {
         "base_url": "https://api.groq.com/openai/v1",
         "default_model": "openai/gpt-oss-120b",
         "key_url": "https://console.groq.com/keys",
+        "key_prefix": "gsk_",
         "paid": False,
     },
     "grok": {
@@ -32,10 +34,95 @@ PROVIDERS = {
         "base_url": "https://api.x.ai/v1",
         "default_model": "grok-4.3",
         "key_url": "https://console.x.ai",
+        "key_prefix": "xai-",
         "paid": True,
     },
 }
 DEFAULT_PROVIDER = "groq"
+
+
+def clean_api_key(key: str) -> str:
+    """Paste hygiene (v0.13.1): a key copied from a browser often
+    carries leading/trailing spaces, a trailing newline, or even a
+    line-wrap in the middle — all of which make a VALID key look
+    rejected (401). Real keys never contain whitespace, so remove
+    ALL of it, plus one pair of surrounding quotes if pasted with
+    them."""
+    cleaned = re.sub(r"\s+", "", key or "")
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] \
+            and cleaned[0] in "\"'`":
+        cleaned = cleaned[1:-1]
+    return cleaned
+
+
+def validate_key(provider: str, key: str) -> tuple[bool, str, str]:
+    """(ok, cleaned_key, bilingual_error). Wrong-prefix keys are
+    refused BEFORE saving — almost always a wrong or incomplete
+    copy, and saving one only produces a confusing 401 later."""
+    cleaned = clean_api_key(key)
+    info = PROVIDERS.get(provider) or PROVIDERS[DEFAULT_PROVIDER]
+    prefix = info["key_prefix"]
+    if not cleaned:
+        return False, cleaned, (
+            "Key khaali hai — pehle key paste karo, phir Save/Test "
+            "dabao. (English: the key field is empty.)")
+    if not cleaned.startswith(prefix):
+        return False, cleaned, (
+            f"Ye key {info['label']} ki nahi lagti — sahi key "
+            f"'{prefix}' se shuru hoti hai, ye wali nahi hoti. "
+            "Lagta hai ghalat ya adhoori key copy ho gayi hai, is "
+            "liye save nahi ki. "
+            f"{info['key_url'].removeprefix('https://')} se nayi "
+            "key banao, poori copy karo aur dobara paste karo. "
+            f"(English: this does not look like a {info['label']} "
+            f"key — real ones start with '{prefix}'. It was NOT "
+            "saved; create a fresh key, copy it fully and paste "
+            "again.)")
+    return True, cleaned, ""
+
+
+def connection_error_text(provider: str, kind: str,
+                          error: str = "") -> str:
+    """Exact bilingual failure + fix for Settings test/save. Never
+    claims a connection that a live test did not prove."""
+    info = PROVIDERS.get(provider) or PROVIDERS[DEFAULT_PROVIDER]
+    label = info["label"]
+    site = info["key_url"].removeprefix("https://")
+    if kind == "unauthorized":
+        return (
+            f"✗ {label} ne key reject kar di (401) — brain CONNECT "
+            "NAHI hua. Key ghalat, adhoori ya expire ho gayi lagti "
+            f"hai. Theek karne ke steps: 1) {site} kholo, "
+            "2) nayi key banao (Create API Key), 3) poori key copy "
+            "karo — shuru se aakhir tak, 4) yahan purani key mita "
+            "kar nayi paste karo, 5) Save dabao, main khud test "
+            "karke bataunga. (English: key rejected, 401 — create "
+            "a fresh key, copy it fully, paste it here and Save.)")
+    if kind == "rate_limited":
+        return (
+            f"✗ {label} ki limit is waqt full hai (429) — key theek "
+            "ho sakti hai lekin abhi test pass nahi hua, is liye "
+            "brain ko connected nahi keh sakta. Thodi dair baad "
+            "Test Connection dobara dabao. (English: rate limited, "
+            "429 — wait a bit and test again.)")
+    if kind == "offline":
+        return (
+            "✗ Internet se rabta nahi ho raha, is liye test pass "
+            "nahi hua aur brain ko connected nahi keh sakta. "
+            "Internet check karke Test Connection dobara dabao. "
+            "(English: no internet — check the connection and "
+            "test again.)")
+    if kind == "no_key":
+        return (
+            "✗ Key lagi hi nahi hai. Pehle key paste karo, phir "
+            "Save/Test dabao. (English: no key entered yet.)")
+    detail = f" Detail: {error}" if error else ""
+    return (
+        f"✗ Test pass nahi hua ({kind}) — brain CONNECT NAHI hua."
+        f"{detail} Thodi dair baad dobara try karo; masla rahe to "
+        "SETTINGS mein provider aur model ka naam check karo. "
+        "(English: the live test did not pass, so the brain is "
+        "not connected.)")
 
 
 @dataclass
@@ -49,7 +136,9 @@ class AIConfig:
             self.provider = DEFAULT_PROVIDER
         if not self.model:
             self.model = PROVIDERS[self.provider]["default_model"]
-        self.api_key = (self.api_key or "").strip()
+        # Paste hygiene everywhere a config is built (dialog,
+        # disk load): whitespace can never be part of a real key.
+        self.api_key = clean_api_key(self.api_key or "")
 
     @property
     def base_url(self) -> str:
@@ -71,7 +160,7 @@ class AIConfig:
 
 
 def mask_key(key: str) -> str:
-    key = (key or "").strip()
+    key = clean_api_key(key or "")
     if not key:
         return "(no key)"
     if len(key) <= 8:

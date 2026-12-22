@@ -302,16 +302,20 @@ class RoutingTests(unittest.TestCase):
         agent.close()
 
     def test_apply_ai_config_saves_locally_masked(self):
+        # v0.13.1: saving alone must NOT claim connected (Basit's
+        # screenshot bug) — only a live test earns that.
+        key = "gsk_" + FAKE_KEY
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict(os.environ,
                                  {"RIZSHAH_CONFIG_DIR": tmp}):
                 agent = Rizshah()
                 status = agent.apply_ai_config(
-                    AIConfig(provider="groq", api_key=FAKE_KEY))
-                self.assertTrue(status["brain_connected"])
-                self.assertNotIn(FAKE_KEY, json.dumps(status))
+                    AIConfig(provider="groq", api_key=key))
+                self.assertFalse(status["brain_connected"])
+                self.assertEqual(status["brain_state"], "not_tested")
+                self.assertNotIn(key, json.dumps(status))
                 saved = load_config(Path(tmp) / "config.json")
-                self.assertEqual(saved.api_key, FAKE_KEY)
+                self.assertEqual(saved.api_key, key)
                 agent.close()
 
 

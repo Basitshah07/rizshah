@@ -134,11 +134,31 @@ def typing_indicator(frame: int) -> str:
 
 
 def _brain_line(ai_status) -> str:
+    """CORE panel brain status (v0.13.1): reflects the last LIVE
+    test/reply, never mere key presence."""
     ai = ai_status or {}
-    if ai.get("brain_connected"):
-        return (f"Brain: {ai.get('label', 'LLM')} • "
-                f"{ai.get('model', '')} • key "
-                f"{ai.get('masked_key', '')} — kuch bhi samajhta hai")
+    label = ai.get("label", "LLM")
+    model = ai.get("model", "")
+    masked = ai.get("masked_key", "")
+    state = ai.get("brain_state") or (
+        "connected" if ai.get("brain_connected") else "no_key")
+    if state == "connected":
+        return (f"Brain: CONNECTED ✓ {label} • {model} • key "
+                f"{masked} — live test pass, kuch bhi samajhta hai")
+    if state == "key_rejected":
+        return (f"Brain: NOT CONNECTED ✗ {label} ne key reject kar "
+                f"di (401) • key {masked} — SETTINGS mein nayi key "
+                "lagao (console.groq.com/keys se poori copy karke)")
+    if state == "test_failed":
+        return (f"Brain: NOT CONNECTED ✗ {label} • {model} • key "
+                f"{masked} — aakhri test fail hua "
+                f"({ai.get('last_test_kind') or 'error'}), SETTINGS "
+                "mein Test Connection dobara dabao")
+    if state == "not_tested":
+        return (f"Brain: key lagi hai ({label} • {model} • key "
+                f"{masked}) lekin is session mein live test nahi "
+                "hua — pehli baat-cheet ya SETTINGS ke Test se "
+                "confirm hoga")
     return ("Brain: sirf prebuilt commands — SETTINGS mein free Groq "
             "key lagao, phir har baat samjhega")
 

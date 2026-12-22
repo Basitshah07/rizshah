@@ -162,11 +162,21 @@ def error_message(kind: str, language: str, provider_label: str = "") -> str:
             "free Groq key (console.groq.com/keys, no payment). "
             "Prebuilt commands keep working meanwhile."),
         "unauthorized": (
-            f"Basit, {label} ne key reject kar di (401) — key ghalat "
-            "ya expire ho gayi lagti hai. SETTINGS mein ja kar key "
-            "dobara check karo, sahi key paste karke Save karo.",
-            f"Basit, {label} rejected the key (401) — it looks wrong "
-            "or expired. Check it in SETTINGS and save a valid key."),
+            f"Basit, {label} ne key reject kar di (401) — brain "
+            "connect NAHI hua, key ghalat, adhoori ya expire ho "
+            "gayi lagti hai. Theek karne ke steps: "
+            "console.groq.com/keys kholo, nayi key banao, poori "
+            "copy karo, phir SETTINGS mein purani key mita kar "
+            "nayi paste karke Save karo — Save par main khud live "
+            "test karke bataunga ke connect hua ya nahi. Tab tak "
+            "pehle walay commands chaltay rahenge.",
+            f"Basit, {label} rejected the key (401) — the brain is "
+            "NOT connected; the key looks wrong, incomplete or "
+            "expired. Fix: open console.groq.com/keys, create a "
+            "fresh key, copy it fully, then in SETTINGS replace "
+            "the old key and Save — Save runs a live test and "
+            "reports honestly. Prebuilt commands keep working "
+            "meanwhile."),
         "rate_limited": (
             f"Basit, {label} ki free limit is waqt full ho gayi hai "
             "(429). Thodi dair baad dobara try karo; pehle walay "

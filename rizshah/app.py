@@ -9,7 +9,8 @@ from pathlib import Path
 
 from .ai.brain import (PATH_ARGS, brain_system_prompt, error_message,
                        parse_tool_call, result_phrasing_prompt)
-from .ai.config import PROVIDERS, load_config, setup_hint_text
+from .ai.config import (PROVIDERS, clean_api_key, load_config,
+                        setup_hint_text, validate_key)
 from .ai.providers import (OfflineRuleProvider, ProviderUnavailable,
                            chat_with_fallback, provider_from_config,
                            provider_from_env)
@@ -47,6 +48,11 @@ class Rizshah:
         self.provider = provider or (
             provider_from_config(self.ai_config)
             if self.ai_config.configured else provider_from_env())
+        # v0.13.1 honesty: "connected" is earned by a live test /
+        # live reply in THIS session, never by key presence alone
+        # (Basit's screenshot: Save claimed connected, Groq then
+        # returned 401). None = not tested yet.
+        self._ai_last_test: dict | None = None
         self.tts = tts or NullTTS()
 
     def _build_engines(self) -> None:
@@ -60,27 +66,93 @@ class Rizshah:
         self.tasks = TaskEngine(self.registry, self.store)
         self.scheduler = getattr(self.registry, 'scheduler', None)
 
-    # -- AI brain settings (v0.13) --------------------------------------
+    # -- AI brain settings (v0.13, honesty fix v0.13.1) -----------------
+    def _record_ai_test(self, config, result: dict) -> None:
+        """Remember the last LIVE result, fingerprinted to the exact
+        provider/model/key it tested (masked only — never the key),
+        so a test of some other unsaved key can never make the
+        saved config look connected."""
+        self._ai_last_test = {
+            "ok": bool(result.get("ok")),
+            "kind": result.get("kind", "ok" if result.get("ok")
+                               else "provider_error"),
+            "provider": config.provider,
+            "model": config.model,
+            "masked_key": config.masked_key(),
+        }
+
     def ai_status(self) -> dict:
         status = self.ai_config.public_dict()
-        status["brain_connected"] = bool(
-            getattr(self.provider, "configured", False))
+        if not self.ai_config.configured:
+            state = "no_key"
+        else:
+            last = self._ai_last_test or {}
+            same = (last.get("provider") == self.ai_config.provider
+                    and last.get("model") == self.ai_config.model
+                    and last.get("masked_key")
+                    == self.ai_config.masked_key())
+            if not same:
+                state = "not_tested"
+            elif last.get("ok"):
+                state = "connected"
+            elif last.get("kind") == "unauthorized":
+                state = "key_rejected"
+            else:
+                state = "test_failed"
+        status["brain_state"] = state
+        # True ONLY after a live test/reply succeeded for the
+        # currently saved config. Key presence proves nothing.
+        status["brain_connected"] = state == "connected"
+        status["last_test_kind"] = (self._ai_last_test or {}).get(
+            "kind", "")
         return status
 
     def apply_ai_config(self, config) -> dict:
-        """Save locally + hot-swap provider. Key never leaves laptop."""
+        """Save locally + hot-swap provider. Key never leaves laptop.
+
+        Refuses a wrong-prefix key (ValueError with the bilingual
+        explanation) instead of saving a future 401. Saving alone
+        does NOT mark the brain connected — the caller must run
+        test_ai_connection and only its success earns that claim.
+        """
+        config.api_key = clean_api_key(config.api_key)
+        if config.configured:
+            ok, cleaned, error = validate_key(config.provider,
+                                              config.api_key)
+            if not ok:
+                raise ValueError(error)
+            config.api_key = cleaned
         from .ai.config import save_config
         save_config(config)
         self.ai_config = config
         self.provider = provider_from_config(config)
+        self._ai_last_test = None  # new config: unproven until tested
         return self.ai_status()
 
     def test_ai_connection(self, config) -> dict:
+        config.api_key = clean_api_key(config.api_key)
+        if config.configured:
+            ok, cleaned, error = validate_key(config.provider,
+                                              config.api_key)
+            if not ok:
+                result = {"ok": False, "kind": "bad_prefix",
+                          "error": error,
+                          "provider": config.provider,
+                          "model": config.model}
+                self._record_ai_test(config, result)
+                return result
+            config.api_key = cleaned
         provider = provider_from_config(config)
         if isinstance(provider, OfflineRuleProvider):
-            return {"ok": False, "kind": "no_key",
-                    "error": "Pehle key likho, phir test karo."}
-        return provider.test_connection()
+            result = {"ok": False, "kind": "no_key",
+                      "error": "Pehle key likho, phir test karo.",
+                      "provider": config.provider,
+                      "model": config.model}
+            self._record_ai_test(config, result)
+            return result
+        result = provider.test_connection()
+        self._record_ai_test(config, result)
+        return result
 
     def set_approved_folders(self, folders) -> dict:
         """Persist approved folders and re-scope file tools to them."""
@@ -205,12 +277,19 @@ class Rizshah:
                         language, self.registry,
                         home_hint=str(self.allowed_roots[0])))
             except ProviderUnavailable as exc:
+                # A live 401 etc. must flip CORE status too — the
+                # panel may never keep claiming "connected".
+                self._record_ai_test(
+                    self.ai_config,
+                    {"ok": False, "kind": exc.kind})
                 reply = error_message(
                     exc.kind, language,
                     provider_label=getattr(self.provider, "label", ""))
                 result_dict["summary"] = reply
                 result_dict["error_kind"] = exc.kind
             else:
+                self._record_ai_test(self.ai_config,
+                                     {"ok": True, "kind": "ok"})
                 call = parse_tool_call(raw, self.registry)
                 if call is None:
                     reply = raw.strip()

@@ -1,231 +1,890 @@
-"""RIZSHAH Jarvis-style HUD window (PySide6).
+"""RIZSHAH Jarvis Arc Reactor HUD (PySide6) — v0.12, Design 1.
 
-Design: near-black theme, cyan glow, animated rotating core rings, voice
-waveform bars, and a live-looking code stream panel. The code stream is a
-VISUAL EFFECT ONLY (Basit's direction) — real code runs in the background
-core, never as fake on-screen execution.
+Basit selected this design on 2026-12-22 after rejecting v0.11.1
+(unresponsive, voice placeholder, weak UI). This rewrite fixes all
+three for real:
+- Commands run on a QThread worker; the UI never freezes, feedback
+  (bubble + THINKING state + typing indicator) is instant.
+- Mic push-to-talk is wired to live speech recognition and replies
+  are spoken with edge-tts (see rizshah/voice/live.py). Failures show
+  the exact reason in chat — never silence, never placeholder text.
+- Premium glass HUD: layered translucent panels, detailed
+  counter-rotating arc-reactor core with particles, state colors,
+  animated waveform, syntax-colored code stream, chat bubbles.
 
-Status honesty: this file is syntax-checked on the Linux build server but
-CANNOT be GUI-verified there (no display / no PySide6). First real visual
-verification happens on Basit's Windows laptop or a Windows CI runner.
+The code stream is a VISUAL EFFECT ONLY (Basit's direction) — real
+code runs in the background core, never as fake on-screen execution.
+
+Status honesty: syntax-checked on the Linux build server; GUI visual,
+microphone and TTS audio can only be verified on Basit's Windows
+laptop after the CI build.
 """
 from __future__ import annotations
 
 import math
+import random
+import re
 import sys
+from datetime import datetime, timedelta, timezone
 
 try:
-    from PySide6.QtCore import Qt, QTimer
-    from PySide6.QtGui import QColor, QPainter, QPen
-    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel,
-                                   QLineEdit, QMainWindow, QMessageBox,
-                                   QPushButton, QTextEdit, QVBoxLayout,
+    from PySide6.QtCore import Qt, QThread, QTimer, Signal
+    from PySide6.QtGui import (QColor, QFont, QLinearGradient, QPainter,
+                               QPen, QRadialGradient)
+    from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout,
+                                   QLabel, QLineEdit, QMainWindow,
+                                   QMessageBox, QPushButton, QScrollArea,
+                                   QSizePolicy, QTextEdit, QVBoxLayout,
                                    QWidget)
 except ImportError as exc:  # clear, honest failure
     raise SystemExit(
         "RIZSHAH HUD needs PySide6:  pip install PySide6\n"
         f"(import error: {exc})") from exc
 
+from .. import __version__
 from ..app import Rizshah
+from ..voice.live import (LiveVoiceInput, LiveVoiceOutput,
+                          VoiceUnavailable, voice_dependency_status)
+from .chat_format import (MODES, QUICK_CHIPS, CoreState,
+                          CoreStateMachine, bubble_html, mode_content,
+                          typing_indicator)
 
 CODE_LINES = [
     "class RizshahBrain:",
-    "    intent = detect(user_voice)",
+    "    intent = detect(user_voice)  # ur-PK -> Roman",
     "    plan = planner.build(intent)",
     "    for step in plan.steps:",
     "        tool = registry.validate(step)",
     "        permission.check(tool.risk)",
+    "        if tool.risk >= 2: await basit.approve()",
     "        result = executor.run(tool)",
-    "        verify(result)  # done",
+    "        verify(result)  # done, with evidence",
     "    memory.save('task complete')",
-    "    speak('Basit, kaam ho gaya.')",
+    "    speak('Basit, kaam ho gaya.', voice='ur-PK')",
+    "",
+    "core.state = LISTENING  # mic open, push-to-talk",
+    "waveform.pulse(amplitude=voice.level)",
+    "rings.rotate(counter=True, speed=state.spin)",
+    "audit.log(event='command', intent=intent.name)",
 ]
 
 STYLE = """
-QMainWindow, QWidget { background: #010409; color: #E0F2FE;
-    font-family: 'Segoe UI', sans-serif; }
-QLabel#logo { font-size: 28px; font-weight: 900; letter-spacing: 4px;
+QMainWindow { background: #010409; }
+QWidget { color: #E0F2FE; font-family: 'Segoe UI', sans-serif; }
+QLabel#logo { font-size: 30px; font-weight: 900; letter-spacing: 5px;
     color: #F0F9FF; }
 QLabel#sub { color: #67E8F9; font-size: 10px; letter-spacing: 2px; }
-QLabel#panelTitle { color: #67E8F9; font-size: 11px; letter-spacing: 2px; }
-QTextEdit { background: #020617; border: 1px solid #164E63;
+QLabel#panelTitle { color: #67E8F9; font-size: 11px; font-weight: 700;
+    letter-spacing: 2px; }
+QLabel#clock { color: #F0F9FF; font-size: 20px; font-weight: 700; }
+QLabel#date { color: #7DD3FC; font-size: 10px; letter-spacing: 1px; }
+QLabel#stateLabel { font-size: 13px; font-weight: 700;
+    letter-spacing: 2px; }
+QLabel#modeInfo { color: #BAE6FD; font-size: 12px; }
+QTextEdit { background: rgba(2, 12, 27, 160); border: 1px solid #164E63;
     border-radius: 12px; color: #7DD3FC;
-    font-family: Consolas, monospace; font-size: 12px; }
-QLineEdit { background: #010409; border: 1px solid #155E75;
-    border-radius: 12px; padding: 12px; color: #F0F9FF; font-size: 14px; }
-QPushButton { background: #020617; border: 1px solid #155E75;
-    color: #A5F3FC; border-radius: 14px; padding: 8px 14px; }
-QPushButton:hover { background: #0891B2; color: white; }
+    font-family: Consolas, 'Courier New', monospace; font-size: 12px;
+    padding: 8px; }
+QLineEdit { background: rgba(2, 12, 27, 200);
+    border: 1px solid #155E75; border-radius: 16px; padding: 13px 16px;
+    color: #F0F9FF; font-size: 15px; selection-background-color: #0891B2; }
+QLineEdit:focus { border: 1px solid #22D3EE; }
+QPushButton { background: rgba(8, 47, 73, 140);
+    border: 1px solid #155E75; color: #A5F3FC; border-radius: 14px;
+    padding: 9px 14px; font-weight: 600; }
+QPushButton:hover { background: #0891B2; color: white;
+    border: 1px solid #22D3EE; }
+QPushButton:disabled { background: rgba(15, 23, 42, 140);
+    color: #475569; border: 1px solid #1E293B; }
+QPushButton#modeActive { background: #0E7490; color: white;
+    border: 1px solid #22D3EE; }
+QPushButton#mic { border-radius: 26px; font-size: 13px;
+    font-weight: 800; letter-spacing: 1px; padding: 12px 18px; }
+QPushButton#micListening { border-radius: 26px; font-size: 13px;
+    font-weight: 800; background: #065F46; color: white;
+    border: 2px solid #34D399; padding: 12px 18px; }
+QPushButton#send { border-radius: 16px; font-size: 14px;
+    font-weight: 800; background: #0E7490; color: white;
+    border: 1px solid #22D3EE; padding: 12px 22px; }
+QPushButton#chip { border-radius: 12px; padding: 6px 12px;
+    font-size: 12px; }
+QScrollArea { background: transparent; border: none; }
+QScrollBar:vertical { background: transparent; width: 8px; }
+QScrollBar::handle:vertical { background: #164E63; border-radius: 4px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0; }
+QMessageBox { background: #020617; }
+QMessageBox QLabel { color: #E0F2FE; font-size: 14px; }
 """
 
 
-class CoreWidget(QWidget):
-    """Animated arc-reactor style core: rotating rings + pulsing orb."""
+def _karachi_now() -> datetime:
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("Asia/Karachi"))
+    except Exception:
+        # Pakistan is UTC+5 year-round (no DST): exact fallback.
+        return datetime.now(timezone(timedelta(hours=5)))
 
-    def __init__(self, parent=None):
+
+def _syntax_html(line: str) -> str:
+    """Tiny syntax highlighter for the visual code stream."""
+    import html as _html
+    safe = _html.escape(line)
+    safe = re.sub(r"(#.*)$",
+                  r'<span style="color:#475569;">\1</span>', safe)
+    safe = re.sub(r"('[^']*')",
+                  r'<span style="color:#FDE68A;">\1</span>', safe)
+    safe = re.sub(r"\b(class|for|in|if|await|return|import)\b",
+                  r'<span style="color:#F472B6;">\1</span>', safe)
+    safe = re.sub(r"\b(detect|build|validate|check|run|verify|save|"
+                  r"speak|approve|pulse|rotate|log)\b",
+                  r'<span style="color:#67E8F9;">\1</span>', safe)
+    return safe.replace(" ", "&nbsp;")
+
+
+class BackgroundWidget(QWidget):
+    """Deep-space gradient + faint grid + radial glow behind panels."""
+
+    def paintEvent(self, event):  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        gradient = QLinearGradient(0, 0, self.width(), self.height())
+        gradient.setColorAt(0.0, QColor("#010409"))
+        gradient.setColorAt(0.55, QColor("#02101F"))
+        gradient.setColorAt(1.0, QColor("#010409"))
+        painter.fillRect(self.rect(), gradient)
+        glow = QRadialGradient(self.width() / 2, self.height() * 0.42,
+                               self.width() * 0.42)
+        glow.setColorAt(0.0, QColor(34, 211, 238, 42))
+        glow.setColorAt(1.0, QColor(34, 211, 238, 0))
+        painter.fillRect(self.rect(), glow)
+        painter.setPen(QPen(QColor(34, 211, 238, 14), 1))
+        step = 44
+        for x in range(0, self.width(), step):
+            painter.drawLine(x, 0, x, self.height())
+        for y in range(0, self.height(), step):
+            painter.drawLine(0, y, self.width(), y)
+
+
+class GlassPanel(QFrame):
+    """Translucent panel with a glowing double border."""
+
+    def paintEvent(self, event):  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect().adjusted(1, 1, -2, -2)
+        painter.setBrush(QColor(2, 16, 32, 168))
+        painter.setPen(QPen(QColor(34, 211, 238, 90), 1))
+        painter.drawRoundedRect(rect, 16, 16)
+        inner = rect.adjusted(3, 3, -3, -3)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(103, 232, 249, 36), 1))
+        painter.drawRoundedRect(inner, 13, 13)
+
+
+class CoreWidget(QWidget):
+    """Arc-reactor core: tick ring, counter-rotating arcs, orbiting
+    particles, pulsing gradient orb. Color/speed follow CoreState."""
+
+    def __init__(self, state_machine: CoreStateMachine, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(240, 240)
-        self._angle = 0
+        self._sm = state_machine
+        self.setMinimumSize(300, 300)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._angle = 0.0
         self._pulse = 0.0
+        rng = random.Random(7)
+        self._particles = [
+            (rng.uniform(0, 360), rng.uniform(0.86, 1.0),
+             rng.uniform(0.4, 1.4), rng.uniform(1.2, 2.6))
+            for _ in range(46)]
         timer = QTimer(self)
         timer.timeout.connect(self._tick)
-        timer.start(33)  # ~30 fps, light on laptop CPU
+        timer.start(33)
 
     def _tick(self):
-        self._angle = (self._angle + 2) % 360
-        self._pulse += 0.08
+        self._angle = (self._angle + 1.6 * self._sm.spin) % 360
+        self._pulse += 0.09 * (1.6 if self._sm.state
+                                is CoreState.LISTENING else 1.0)
         self.update()
 
     def paintEvent(self, event):  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         cx, cy = self.width() / 2, self.height() / 2
-        base = min(self.width(), self.height()) / 2 - 8
-        rings = [(base, 2, self._angle, Qt.DashLine),
-                 (base * 0.82, 1, -self._angle * 2, Qt.SolidLine),
-                 (base * 0.64, 2, self._angle, Qt.DotLine)]
-        for radius, width, start, style in rings:
-            pen = QPen(QColor("#22D3EE"), width, style)
-            painter.setPen(pen)
-            painter.drawArc(int(cx - radius), int(cy - radius),
-                            int(radius * 2), int(radius * 2),
-                            int(start * 16), 300 * 16)
-        orb_r = base * 0.42 * (1 + 0.06 * math.sin(self._pulse))
+        base = min(self.width(), self.height()) / 2 - 10
+        color = QColor(self._sm.color)
+
+        # Outer glow halo
+        halo = QRadialGradient(cx, cy, base * 1.08)
+        halo.setColorAt(0.55, QColor(color.red(), color.green(),
+                                     color.blue(), 0))
+        halo.setColorAt(0.82, QColor(color.red(), color.green(),
+                                     color.blue(), 46))
+        halo.setColorAt(1.0, QColor(color.red(), color.green(),
+                                    color.blue(), 0))
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#22D3EE"))
+        painter.setBrush(halo)
+        painter.drawEllipse(int(cx - base * 1.08), int(cy - base * 1.08),
+                            int(base * 2.16), int(base * 2.16))
+
+        # Tick ring (60 ticks, every 5th longer)
+        for i in range(60):
+            ang = math.radians(i * 6 + self._angle * 0.25)
+            long_tick = i % 5 == 0
+            r1 = base * (0.93 if long_tick else 0.96)
+            r2 = base * 0.995
+            alpha = 200 if long_tick else 90
+            painter.setPen(QPen(QColor(color.red(), color.green(),
+                                       color.blue(), alpha),
+                                2 if long_tick else 1))
+            painter.drawLine(int(cx + r1 * math.cos(ang)),
+                             int(cy + r1 * math.sin(ang)),
+                             int(cx + r2 * math.cos(ang)),
+                             int(cy + r2 * math.sin(ang)))
+
+        # Counter-rotating arcs with gaps
+        arcs = [(0.88, 5, self._angle, 250),
+                (0.79, 2, -self._angle * 1.7, 300),
+                (0.70, 4, self._angle * 0.8 + 120, 210),
+                (0.61, 1, -self._angle * 2.3, 320)]
+        for radius_f, width, start, span in arcs:
+            r = base * radius_f
+            glow_pen = QPen(QColor(color.red(), color.green(),
+                                   color.blue(), 60), width + 5)
+            glow_pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(glow_pen)
+            painter.drawArc(int(cx - r), int(cy - r), int(r * 2),
+                            int(r * 2), int(start * 16), int(span * 16))
+            pen = QPen(color, width)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            painter.drawArc(int(cx - r), int(cy - r), int(r * 2),
+                            int(r * 2), int(start * 16), int(span * 16))
+
+        # Orbiting particles
+        painter.setPen(Qt.NoPen)
+        for start_ang, radius_f, speed, size in self._particles:
+            ang = math.radians(start_ang + self._angle * speed)
+            r = base * radius_f
+            painter.setBrush(QColor(color.red(), color.green(),
+                                    color.blue(), 170))
+            painter.drawEllipse(
+                int(cx + r * math.cos(ang) - size),
+                int(cy + r * math.sin(ang) - size),
+                int(size * 2), int(size * 2))
+
+        # Pulsing orb with radial gradient
+        pulse_amp = 0.10 if self._sm.state is CoreState.LISTENING \
+            else 0.05
+        orb_r = base * 0.46 * (1 + pulse_amp * math.sin(self._pulse))
+        orb = QRadialGradient(cx - orb_r * 0.3, cy - orb_r * 0.3,
+                              orb_r * 1.5)
+        orb.setColorAt(0.0, QColor("#ECFEFF"))
+        orb.setColorAt(0.35, color)
+        orb.setColorAt(1.0, QColor(8, 47, 73, 235))
+        painter.setBrush(orb)
         painter.drawEllipse(int(cx - orb_r), int(cy - orb_r),
                             int(orb_r * 2), int(orb_r * 2))
+        painter.setPen(QPen(QColor(236, 254, 255, 200), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawEllipse(int(cx - orb_r), int(cy - orb_r),
+                            int(orb_r * 2), int(orb_r * 2))
+        font = QFont("Segoe UI", max(11, int(base * 0.11)),
+                     QFont.Weight.Black)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 3)
+        painter.setFont(font)
         painter.setPen(QColor("#082F49"))
         painter.drawText(self.rect(), Qt.AlignCenter, "RIZSHAH")
+
+
+class WaveformWidget(QWidget):
+    """Animated voice bars; amplitude follows the core state."""
+
+    BARS = 36
+
+    def __init__(self, state_machine: CoreStateMachine, parent=None):
+        super().__init__(parent)
+        self._sm = state_machine
+        self.setMinimumHeight(46)
+        self.setMaximumHeight(58)
+        self._phase = 0.0
+        rng = random.Random(11)
+        self._seeds = [rng.uniform(0.5, 1.0) for _ in range(self.BARS)]
+        timer = QTimer(self)
+        timer.timeout.connect(self._tick)
+        timer.start(50)
+
+    def _tick(self):
+        self._phase += 0.35
+        self.update()
+
+    def _amplitude(self) -> float:
+        return {CoreState.IDLE: 0.16, CoreState.LISTENING: 0.95,
+                CoreState.THINKING: 0.45, CoreState.SPEAKING: 0.85,
+                CoreState.ERROR: 0.08}[self._sm.state]
+
+    def paintEvent(self, event):  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = QColor(self._sm.color)
+        slot = self.width() / self.BARS
+        bar_w = max(3.0, slot * 0.52)
+        mid = self.height() / 2
+        amp = self._amplitude()
+        painter.setPen(Qt.NoPen)
+        for i, seed in enumerate(self._seeds):
+            wave = abs(math.sin(self._phase + i * 0.55)) * seed
+            h = max(3.0, wave * amp * (self.height() - 8))
+            x = i * slot + (slot - bar_w) / 2
+            painter.setBrush(QColor(color.red(), color.green(),
+                                    color.blue(), 215))
+            painter.drawRoundedRect(int(x), int(mid - h / 2),
+                                    int(bar_w), int(h), 3, 3)
+
+
+class CommandWorker(QThread):
+    """Runs agent.handle / approve_task off the UI thread."""
+    finished_ok = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, agent, text=None, task_id=None, parent=None):
+        super().__init__(parent)
+        self._agent = agent
+        self._text = text
+        self._task_id = task_id
+
+    def run(self):
+        try:
+            if self._task_id is not None:
+                output = self._agent.approve_task(
+                    self._task_id, explicit_confirm=True)
+                output = {"reply": output.get("reply", ""),
+                          "language": output.get("language", "english"),
+                          "reply_language": output.get("language",
+                                                       "english"),
+                          "intent": "(approved task)",
+                          "task_id": self._task_id,
+                          "result": {"status": output.get("status", ""),
+                                     "summary": (output.get("result")
+                                                 or {}).get("summary",
+                                                            "")}}
+            else:
+                output = self._agent.handle(self._text)
+            self.finished_ok.emit(output)
+        except Exception as exc:  # never silent, never freeze
+            self.failed.emit(f"{exc.__class__.__name__}: {exc}")
+
+
+class VoiceWorker(QThread):
+    """One push-to-talk listen, off the UI thread."""
+    heard = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, voice_input: LiveVoiceInput, parent=None):
+        super().__init__(parent)
+        self._voice_input = voice_input
+
+    def run(self):
+        try:
+            transcript = self._voice_input.listen_once()
+            self.heard.emit(transcript.text)
+        except VoiceUnavailable as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(
+                f"Voice input failed ({exc.__class__.__name__}: {exc}). "
+                "Text commands still work.")
+
+
+class SpeakWorker(QThread):
+    """edge-tts synthesis + playback, off the UI thread."""
+    done = Signal()
+    failed = Signal(str)
+
+    def __init__(self, voice_output: LiveVoiceOutput, text, language,
+                 parent=None):
+        super().__init__(parent)
+        self._voice_output = voice_output
+        self._text = text
+        self._language = language
+
+    def run(self):
+        try:
+            self._voice_output.speak_blocking(self._text, self._language)
+            self.done.emit()
+        except VoiceUnavailable as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(
+                f"Voice reply failed ({exc.__class__.__name__}: {exc}).")
 
 
 class RizshahWindow(QMainWindow):
     def __init__(self, agent: Rizshah | None = None):
         super().__init__()
         self.agent = agent or Rizshah()
-        self.setWindowTitle("RIZSHAH — Shah's Virtual Intelligent System")
-        self.resize(1180, 720)
+        self.sm = CoreStateMachine()
+        self.voice_input = LiveVoiceInput()
+        self.voice_output = LiveVoiceOutput()
+        self.muted = False
+        self._busy = False
+        self._workers: list[QThread] = []
+        self._last_intent = ""
+        self._last_status = ""
+        self._mode = "CORE"
+        self.setWindowTitle(
+            "RIZSHAH — Shah's Virtual Intelligent System")
+        self.resize(1280, 800)
+        self.setMinimumSize(1080, 660)
         self.setStyleSheet(STYLE)
 
-        root = QWidget()
+        root = BackgroundWidget()
         layout = QVBoxLayout(root)
+        layout.setContentsMargins(16, 12, 16, 14)
+        layout.setSpacing(10)
+        layout.addLayout(self._build_header())
+        layout.addLayout(self._build_body(), 1)
+        layout.addLayout(self._build_modes())
+        layout.addLayout(self._build_chips())
+        layout.addLayout(self._build_command_bar())
+        self.setCentralWidget(root)
 
+        self._code_index = 0
+        self._code_shown: list[str] = []
+        code_timer = QTimer(self)
+        code_timer.timeout.connect(self._tick_code)
+        code_timer.start(650)
+        self._tick_code()
+
+        clock_timer = QTimer(self)
+        clock_timer.timeout.connect(self._tick_clock)
+        clock_timer.start(1000)
+        self._tick_clock()
+
+        self._typing_frame = 0
+        self._typing_timer = QTimer(self)
+        self._typing_timer.timeout.connect(self._tick_typing)
+        self._typing_label: QLabel | None = None
+
+        self._set_state(CoreState.IDLE)
+        self._set_mode("CORE")
+        self._add_bubble(
+            "rizshah",
+            "Assalamualaikum Basit. Main RIZSHAH hoon, hazir hoon. "
+            "Mic dabaa kar bolo ya neeche command likho — Roman Urdu "
+            "mein bolo ge to Roman Urdu mein hi jawab dunga, awaaz "
+            "ke saath.")
+        self.command_input.setFocus()
+
+    # -- layout pieces -----------------------------------------------------
+    def _build_header(self):
         header = QHBoxLayout()
         titles = QVBoxLayout()
         logo = QLabel("RIZSHAH")
         logo.setObjectName("logo")
-        sub = QLabel("SHAH'S VIRTUAL INTELLIGENT SYSTEM  •  CORE ONLINE")
+        sub = QLabel("SHAH'S VIRTUAL INTELLIGENT SYSTEM")
         sub.setObjectName("sub")
         titles.addWidget(logo)
         titles.addWidget(sub)
         header.addLayout(titles)
         header.addStretch()
-        layout.addLayout(header)
+        self.status_pill = QLabel("● CORE ONLINE")
+        self.status_pill.setStyleSheet(
+            "color:#34D399; font-weight:800; letter-spacing:2px; "
+            "border:1px solid #065F46; border-radius:12px; "
+            "padding:6px 14px; background:rgba(6,78,59,90);")
+        header.addWidget(self.status_pill)
+        header.addSpacing(14)
+        clock_box = QVBoxLayout()
+        self.clock_label = QLabel("--:--")
+        self.clock_label.setObjectName("clock")
+        self.clock_label.setAlignment(Qt.AlignRight)
+        self.date_label = QLabel("")
+        self.date_label.setObjectName("date")
+        self.date_label.setAlignment(Qt.AlignRight)
+        clock_box.addWidget(self.clock_label)
+        clock_box.addWidget(self.date_label)
+        header.addLayout(clock_box)
+        header.addSpacing(12)
+        self.mute_button = QPushButton("VOICE ON")
+        self.mute_button.setToolTip(
+            "Spoken replies on/off (text hamesha aayega)")
+        self.mute_button.clicked.connect(self._toggle_mute)
+        header.addWidget(self.mute_button)
+        return header
 
+    def _panel(self, title: str):
+        panel = GlassPanel()
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(12, 10, 12, 12)
+        label = QLabel(title)
+        label.setObjectName("panelTitle")
+        box.addWidget(label)
+        return panel, box
+
+    def _build_body(self):
         body = QHBoxLayout()
-        # Left: live-looking code stream (visual effect only)
-        left = QVBoxLayout()
-        left.addWidget(self._title("LIVE CODE STREAM"))
+        body.setSpacing(12)
+
+        left_panel, left = self._panel("LIVE CODE STREAM")
         self.code_view = QTextEdit(readOnly=True)
-        left.addWidget(self.code_view)
-        body.addLayout(left, 3)
+        self.code_view.setVerticalScrollBarPolicy(
+            Qt.ScrollBarAlwaysOff)
+        left.addWidget(self.code_view, 1)
+        code_note = QLabel("visual effect — asal code background mein")
+        code_note.setStyleSheet("color:#475569; font-size:10px;")
+        left.addWidget(code_note)
+        body.addWidget(left_panel, 3)
 
-        # Center: animated core
-        center = QVBoxLayout()
-        self.core = CoreWidget()
-        center.addWidget(self.core)
-        self.status_label = QLabel("Assalamualaikum Basit. Main hazir hoon.")
-        self.status_label.setAlignment(Qt.AlignCenter)
-        center.addWidget(self.status_label)
-        body.addLayout(center, 3)
+        center_panel, center = self._panel("ARC REACTOR CORE")
+        self.core = CoreWidget(self.sm)
+        center.addWidget(self.core, 1)
+        self.waveform = WaveformWidget(self.sm)
+        center.addWidget(self.waveform)
+        self.state_label = QLabel("")
+        self.state_label.setObjectName("stateLabel")
+        self.state_label.setAlignment(Qt.AlignCenter)
+        center.addWidget(self.state_label)
+        self.mode_info = QLabel("")
+        self.mode_info.setObjectName("modeInfo")
+        self.mode_info.setWordWrap(True)
+        self.mode_info.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        center.addWidget(self.mode_info)
+        body.addWidget(center_panel, 4)
 
-        # Right: result / system panel
-        right = QVBoxLayout()
-        right.addWidget(self._title("SYSTEM INTELLIGENCE"))
-        self.output_view = QTextEdit(readOnly=True)
-        self.output_view.setPlainText(
-            "Brain: connected (local core)\n"
-            "Tools: permission-gated\n"
-            "Memory: SQLite\n"
-            "Voice: Phase 5\n\n"
-            "Command likho ya bolo — masalan:\n"
-            "• system info dikhao\n"
-            "• downloads organize karo\n"
-            "• AI Projects naam ka folder banao")
-        right.addWidget(self.output_view)
-        body.addLayout(right, 3)
-        layout.addLayout(body)
+        right_panel, right = self._panel("CONVERSATION")
+        self.chat_scroll = QScrollArea()
+        self.chat_scroll.setWidgetResizable(True)
+        self.chat_scroll.setFrameShape(QFrame.NoFrame)
+        self.chat_scroll.viewport().setAutoFillBackground(False)
+        chat_host = QWidget()
+        chat_host.setStyleSheet("background: transparent;")
+        self.chat_layout = QVBoxLayout(chat_host)
+        self.chat_layout.setContentsMargins(4, 4, 4, 4)
+        self.chat_layout.setSpacing(10)
+        self.chat_layout.addStretch()
+        self.chat_scroll.setWidget(chat_host)
+        right.addWidget(self.chat_scroll, 1)
+        body.addWidget(right_panel, 4)
+        return body
 
-        modes = QHBoxLayout()
-        for mode in ("CORE", "CODE", "VOICE", "FILES", "SAFETY"):
+    def _build_modes(self):
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.mode_buttons = {}
+        for mode in MODES:
             button = QPushButton(mode)
             button.clicked.connect(
                 lambda _=False, m=mode: self._set_mode(m))
-            modes.addWidget(button)
-        layout.addLayout(modes)
+            self.mode_buttons[mode] = button
+            row.addWidget(button, 1)
+        return row
 
+    def _build_chips(self):
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.chip_buttons = []
+        for label, command in QUICK_CHIPS:
+            chip = QPushButton(label)
+            chip.setObjectName("chip")
+            chip.clicked.connect(
+                lambda _=False, c=command: self._submit(c))
+            self.chip_buttons.append(chip)
+            row.addWidget(chip)
+        row.addStretch()
+        version = QLabel(f"v{__version__} • Design 1: Jarvis Arc Reactor")
+        version.setStyleSheet("color:#475569; font-size:11px;")
+        row.addWidget(version)
+        return row
+
+    def _build_command_bar(self):
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.mic_button = QPushButton("🎙 MIC")
+        self.mic_button.setObjectName("mic")
+        self.mic_button.setToolTip(
+            "Push-to-talk: dabao, phir Roman Urdu ya English mein bolo")
+        self.mic_button.clicked.connect(self._listen)
+        row.addWidget(self.mic_button)
         self.command_input = QLineEdit()
         self.command_input.setPlaceholderText(
-            "Command:  RIZSHAH, organize my Downloads…")
-        self.command_input.returnPressed.connect(self._run_command)
-        layout.addWidget(self.command_input)
+            "Command likho… masalan: Chrome kholo / system info dikhao")
+        self.command_input.returnPressed.connect(
+            lambda: self._submit(self.command_input.text()))
+        row.addWidget(self.command_input, 1)
+        self.send_button = QPushButton("SEND ➤")
+        self.send_button.setObjectName("send")
+        self.send_button.clicked.connect(
+            lambda: self._submit(self.command_input.text()))
+        row.addWidget(self.send_button)
+        return row
 
-        self.setCentralWidget(root)
+    # -- state / chrome ------------------------------------------------------
+    def _set_state(self, state: CoreState):
+        self.sm.transition(state)
+        self.state_label.setText(self.sm.label)
+        self.state_label.setStyleSheet(
+            f"color:{self.sm.color}; font-size:13px; font-weight:700;"
+            "letter-spacing:2px;")
+        listening = self.sm.state is CoreState.LISTENING
+        self.mic_button.setObjectName(
+            "micListening" if listening else "mic")
+        self.mic_button.setText("● SUN RAHA" if listening else "🎙 MIC")
+        self.mic_button.style().unpolish(self.mic_button)
+        self.mic_button.style().polish(self.mic_button)
+        self.status_pill.setText(
+            "● CORE ONLINE" if self.sm.state is not CoreState.ERROR
+            else "● MASLA — CHAT DEKHO")
 
-        # Code-stream animation timer
-        self._code_index = 0
-        self._code_shown: list[str] = []
-        code_timer = QTimer(self)
-        code_timer.timeout.connect(self._tick_code)
-        code_timer.start(850)
+    def _set_busy(self, busy: bool):
+        self._busy = busy
+        self.send_button.setEnabled(not busy)
+        self.mic_button.setEnabled(not busy)
+        for chip in self.chip_buttons:
+            chip.setEnabled(not busy)
 
-    @staticmethod
-    def _title(text: str) -> QLabel:
-        label = QLabel(text)
-        label.setObjectName("panelTitle")
-        return label
-
-    def _tick_code(self):
-        self._code_shown.append(CODE_LINES[self._code_index % len(CODE_LINES)])
-        self._code_shown = self._code_shown[-14:]
-        self._code_index += 1
-        self.code_view.setPlainText("\n".join(self._code_shown) + "\n▌")
+    def _toggle_mute(self):
+        self.muted = not self.muted
+        self.mute_button.setText("VOICE OFF" if self.muted else "VOICE ON")
+        self._add_bubble(
+            "system",
+            "Voice reply band kar diya — text jawab aata rahega."
+            if self.muted else
+            "Voice reply on hai — jawab awaaz mein bhi aayega.")
+        if self._mode == "VOICE":
+            self._refresh_mode_info()
 
     def _set_mode(self, mode: str):
-        self.status_label.setText(f"{mode} MODE")
-        if mode == "SAFETY":
-            self.output_view.setPlainText(
-                "Permission Shield\n"
-                "• Level 1: low risk, auto when enabled\n"
-                "• Level 2: preview + your approval\n"
-                "• Level 3: explicit confirmation\n"
-                "• Permanent delete / shell: NEVER automatic\n"
-                "• Passwords: never stored, never touched")
-        elif mode == "VOICE":
-            self.output_view.setPlainText(
-                "Voice interface arrives in Phase 5 "
-                "(push-to-talk, English + Roman Urdu).")
+        self._mode = mode
+        for name, button in self.mode_buttons.items():
+            button.setObjectName("modeActive" if name == mode else "")
+            button.style().unpolish(button)
+            button.style().polish(button)
+        self._refresh_mode_info()
+        if mode == "VOICE":
+            self._add_bubble(
+                "system",
+                "Voice mode: neeche MIC button dabao aur bolo. "
+                "Roman Urdu bolo ge to jawab bhi Roman Urdu awaaz "
+                "mein milega.")
 
-    def _run_command(self):
-        text = self.command_input.text().strip()
+    def _refresh_mode_info(self):
+        status = {
+            "version": __version__,
+            "voice_status": voice_dependency_status(),
+            "muted": self.muted,
+            "approved_folders": [str(p)
+                                 for p in self.agent.allowed_roots],
+            "last_intent": self._last_intent,
+            "last_status": self._last_status,
+            "memory_enabled": self.agent.store.memory_enabled(),
+        }
+        self.mode_info.setText(mode_content(self._mode, status))
+
+    def _tick_clock(self):
+        now = _karachi_now()
+        self.clock_label.setText(now.strftime("%I:%M %p"))
+        self.date_label.setText(
+            now.strftime("%A, %d %B %Y") + " • Pakistan")
+
+    def _tick_code(self):
+        self._code_shown.append(
+            CODE_LINES[self._code_index % len(CODE_LINES)])
+        self._code_shown = self._code_shown[-22:]
+        self._code_index += 1
+        html = "<br>".join(_syntax_html(line)
+                           for line in self._code_shown)
+        self.code_view.setHtml(
+            f'<div style="font-family:Consolas,monospace;'
+            f'font-size:12px; color:#7DD3FC;">{html}'
+            f'<span style="color:#22D3EE;">▌</span></div>')
+        bar = self.code_view.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    # -- chat ------------------------------------------------------------------
+    def _add_bubble(self, role: str, text: str) -> QLabel:
+        stamp = _karachi_now().strftime("%I:%M %p")
+        label = QLabel(bubble_html(role, text, stamp))
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.RichText)
+        label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        styles = {
+            "basit": "background:rgba(8,145,178,70);"
+                     "border:1px solid #155E75;border-radius:14px;"
+                     "padding:9px 12px;",
+            "rizshah": "background:rgba(2,32,54,190);"
+                       "border:1px solid #164E63;border-radius:14px;"
+                       "padding:9px 12px;",
+            "system": "background:rgba(69,26,3,120);"
+                      "border:1px solid #92400E;border-radius:12px;"
+                      "padding:7px 10px;",
+        }
+        label.setStyleSheet(styles.get(role, styles["rizshah"]))
+        row = QHBoxLayout()
+        if role == "basit":
+            row.addStretch(1)
+            row.addWidget(label, 4)
+        elif role == "system":
+            row.addWidget(label, 1)
+        else:
+            row.addWidget(label, 4)
+            row.addStretch(1)
+        self.chat_layout.insertLayout(self.chat_layout.count() - 1, row)
+        QTimer.singleShot(30, self._scroll_chat_bottom)
+        return label
+
+    def _scroll_chat_bottom(self):
+        bar = self.chat_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def _show_typing(self):
+        self._hide_typing()
+        self._typing_label = self._add_bubble(
+            "rizshah", typing_indicator(0))
+        self._typing_frame = 0
+        self._typing_timer.start(350)
+
+    def _tick_typing(self):
+        self._typing_frame += 1
+        if self._typing_label is not None:
+            self._typing_label.setText(bubble_html(
+                "rizshah", typing_indicator(self._typing_frame)))
+
+    def _hide_typing(self):
+        self._typing_timer.stop()
+        if self._typing_label is not None:
+            self._typing_label.hide()
+            self._typing_label.deleteLater()
+            self._typing_label = None
+
+    # -- command flow ------------------------------------------------------------
+    def _track(self, worker: QThread):
+        self._workers.append(worker)
+        worker.finished.connect(
+            lambda w=worker: self._workers.remove(w)
+            if w in self._workers else None)
+        worker.start()
+
+    def _submit(self, text: str):
+        text = (text or "").strip()
         if not text:
             return
+        if self._busy:
+            self._add_bubble(
+                "system",
+                "Ek command abhi chal raha hai — us ke complete "
+                "hotay hi agla bhej dena.")
+            return
         self.command_input.clear()
-        output = self.agent.handle(text)
-        result = output["result"]
-        if result["status"] == "awaiting_approval":
+        self._add_bubble("basit", text)
+        self._run_worker(CommandWorker(self.agent, text=text,
+                                       parent=self))
+
+    def _run_worker(self, worker: CommandWorker):
+        self._set_busy(True)
+        self._set_state(CoreState.THINKING)
+        self._show_typing()
+        worker.finished_ok.connect(self._on_command_done)
+        worker.failed.connect(self._on_command_failed)
+        self._track(worker)
+
+    def _on_command_failed(self, message: str):
+        self._hide_typing()
+        self._set_busy(False)
+        self._set_state(CoreState.ERROR)
+        self._add_bubble(
+            "system",
+            f"Command run nahi ho saka: {message} "
+            "Dobara try karo; masla barqarar rahe to ye message "
+            "Muse ko bhej dena.")
+        QTimer.singleShot(2600, lambda: self._set_state(CoreState.IDLE))
+
+    def _on_command_done(self, output: dict):
+        self._hide_typing()
+        result = output.get("result") or {}
+        status = result.get("status", "")
+        self._last_intent = output.get("intent", "")
+        self._last_status = status
+        reply = output.get("reply") or result.get("summary") or \
+            "Kaam ho gaya."
+        language = output.get("reply_language") or \
+            output.get("language") or "english"
+        self._refresh_mode_info()
+
+        if status == "awaiting_approval":
+            self._set_busy(False)
+            self._set_state(CoreState.IDLE)
+            self._add_bubble("rizshah", reply)
+            summary = result.get("summary") or reply
             answer = QMessageBox.question(
-                self, "RIZSHAH — Approval",
-                f"{result['summary']}\n\nApprove karein?")
+                self, "RIZSHAH — Approval chahiye",
+                f"{summary}\n\nYe kaam karun? Approve karne par hi "
+                "aage barhunga.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer == QMessageBox.Yes:
-                output = self.agent.handle(text, approved=True,
-                                           explicit_confirm=True)
-                result = output["result"]
-        self.status_label.setText(
-            f"{output['intent']} • {result['status']}")
-        self.output_view.setPlainText(
-            f"Command: {text}\nIntent: {output['intent']}\n"
-            f"Status: {result['status']}\n\n{result['summary']}")
+                self._add_bubble("system",
+                                 "Approval mil gaya — kaam jaari hai.")
+                self._run_worker(CommandWorker(
+                    self.agent, task_id=output.get("task_id"),
+                    parent=self))
+            else:
+                self._add_bubble(
+                    "rizshah",
+                    "Theek hai Basit, approval nahi mila is liye "
+                    "kaam rok diya hai. Kuch change nahi hua.")
+            return
+
+        self._set_busy(False)
+        self._add_bubble("rizshah", reply)
+        if status in ("failed", "denied"):
+            self._set_state(CoreState.ERROR)
+            QTimer.singleShot(2600,
+                              lambda: self._set_state(CoreState.IDLE))
+        else:
+            self._set_state(CoreState.IDLE)
+        self._speak(reply, language)
+
+    # -- voice flow ---------------------------------------------------------------
+    def _listen(self):
+        if self._busy:
+            return
+        self._set_busy(True)
+        self.mic_button.setEnabled(True)  # shows SUN RAHA state
+        self._set_state(CoreState.LISTENING)
+        self._add_bubble(
+            "system",
+            "Sun raha hoon… ab bolo (Roman Urdu ya English).")
+        worker = VoiceWorker(self.voice_input, parent=self)
+        worker.heard.connect(self._on_heard)
+        worker.failed.connect(self._on_voice_failed)
+        self._track(worker)
+
+    def _on_heard(self, text: str):
+        self._set_busy(False)
+        self._set_state(CoreState.IDLE)
+        self._submit(text)
+
+    def _on_voice_failed(self, message: str):
+        self._set_busy(False)
+        self._set_state(CoreState.ERROR)
+        self._add_bubble("system", message)
+        QTimer.singleShot(2600, lambda: self._set_state(CoreState.IDLE))
+
+    def _speak(self, text: str, language: str):
+        if self.muted or not (text or "").strip():
+            return
+        self._set_state(CoreState.SPEAKING)
+        worker = SpeakWorker(self.voice_output, text, language,
+                             parent=self)
+        worker.done.connect(
+            lambda: self._set_state(CoreState.IDLE))
+        worker.failed.connect(self._on_speak_failed)
+        self._track(worker)
+
+    def _on_speak_failed(self, message: str):
+        self._set_state(CoreState.IDLE)
+        self._add_bubble("system", message)
 
 
 def main() -> int:

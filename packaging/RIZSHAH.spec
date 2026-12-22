@@ -3,8 +3,9 @@
 #   pyinstaller packaging/RIZSHAH.spec --noconfirm
 # Output: dist/RIZSHAH/RIZSHAH.exe  (one-folder first: faster start,
 # easier debugging than one-file; see docs/INSTALLATION_GUIDE.md)
-# NOTE: this spec has NOT been executed yet; the .exe is not built
-# until a Windows build + clean-machine test actually happen.
+# v0.11.1 built successfully on GitHub Actions Windows (2026-12-22);
+# v0.12 adds live voice deps (SpeechRecognition/PyAudio/edge-tts)
+# which the workflow must install before PyInstaller runs.
 import os
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
@@ -43,6 +44,13 @@ a = Analysis(
         [(_ICON_PNG, "assets")] if _ICON_PNG else []
     ) + [(os.path.join(ROOT, "docs"), "docs")],
     hiddenimports=[
+        # v0.12 live voice (optional deps, guarded at runtime)
+        "speech_recognition",
+        "pyaudio",
+        "edge_tts",
+        "rizshah.voice.live",
+        "rizshah.voice.transliterate",
+        "rizshah.client.chat_format",
         "rizshah.client.first_run",
         "rizshah.automation.scheduler",
         "rizshah.research.web",

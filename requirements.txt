@@ -7,8 +7,9 @@
 #   pip install fastapi uvicorn
 # Screenshot tool:
 #   pip install Pillow
-# Voice output (Phase 2 payload, Phase 5 playback):
-#   pip install edge-tts
+# Voice output (v0.12 live): edge-tts synthesis + Windows winmm playback
+# Voice input (v0.12 live): SpeechRecognition + PyAudio mic,
+#   Google Web Speech ur-PK -> en-US (needs internet)
 # Process listing on Windows / clipboard fallback:
 #   pip install psutil pyperclip
 PySide6>=6.6
@@ -16,6 +17,8 @@ fastapi>=0.110
 uvicorn>=0.29
 Pillow>=10.0
 edge-tts>=6.1
+SpeechRecognition>=3.10
+PyAudio>=0.2.14
 psutil>=5.9
 pyperclip>=1.8
 # Voice input (Phase 5, laptop): pip install faster-whisper sounddevice soundfile

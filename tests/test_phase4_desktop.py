@@ -160,9 +160,10 @@ class DesktopToolTests(unittest.TestCase):
         os.utime(old, (long_ago, long_ago))
         result = self.run_tool("recent_files", {
             "path": str(self.root), "days": 7}, approved=False)
-        paths = [f["path"] for f in result.data["files"]]
-        self.assertIn(str(fresh), paths)
-        self.assertNotIn(str(old), paths)
+        paths = [str(Path(f["path"]).resolve())
+                 for f in result.data["files"]]
+        self.assertIn(str(fresh.resolve()), paths)
+        self.assertNotIn(str(old.resolve()), paths)
 
     # -- organize execute -------------------------------------------------------
     def test_organize_execute_and_undo_manifest(self):

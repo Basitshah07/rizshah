@@ -16,7 +16,20 @@ import platform
 import re
 import subprocess
 from datetime import datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+def load_tz(tz_name: str):
+    """ZoneInfo with a fixed-offset fallback (Windows ships no tzdata;
+    Asia/Karachi is UTC+5 year-round, no DST, so the fallback is exact)."""
+    try:
+        return ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ModuleNotFoundError):
+        if tz_name == "Asia/Karachi":
+            return timezone(timedelta(hours=5), "PKT")
+        if tz_name in ("UTC", "Etc/UTC"):
+            return timezone.utc
+        raise
 
 from ..core.executor import Executor
 from ..core.permissions import FORBIDDEN_TOOLS, RiskLevel
@@ -42,7 +55,7 @@ def compute_next_run(schedule_type: str, after: datetime,
     """Next run strictly after *after*, in the automation's timezone."""
     if schedule_type not in SCHEDULE_TYPES:
         raise ValueError(f"Unknown schedule type: {schedule_type}")
-    tz = ZoneInfo(tz_name)
+    tz = load_tz(tz_name)
     after_local = after.astimezone(tz)
     if schedule_type == "once":
         if run_at is None:
@@ -358,7 +371,7 @@ class Scheduler:
             except ValueError:
                 continue
             if due.tzinfo is None:
-                due = due.replace(tzinfo=ZoneInfo(DEFAULT_TZ))
+                due = due.replace(tzinfo=load_tz(DEFAULT_TZ))
             if due <= now:
                 self.notify("reminder", "Reminder", reminder["text"])
                 with self._lock:
@@ -371,8 +384,8 @@ class Scheduler:
 
     def daily_summary(self, language: str = "english",
                       now: datetime | None = None) -> dict:
-        now = now or datetime.now(ZoneInfo(DEFAULT_TZ))
-        today = now.astimezone(ZoneInfo(DEFAULT_TZ)).date().isoformat()
+        now = now or datetime.now(load_tz(DEFAULT_TZ))
+        today = now.astimezone(load_tz(DEFAULT_TZ)).date().isoformat()
         tasks = self.store.list_tasks(limit=500)
         todays = [t for t in tasks
                   if (t.get("created_at") or "").startswith(today)]

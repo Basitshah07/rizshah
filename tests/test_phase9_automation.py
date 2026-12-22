@@ -12,7 +12,11 @@ from rizshah.core.intent import detect_intent
 from rizshah.memory.store import MemoryStore
 from rizshah.tools.local import build_registry
 
-PKT = ZoneInfo("Asia/Karachi")
+try:
+    PKT = ZoneInfo("Asia/Karachi")
+except Exception:  # Windows without tzdata: PKT is fixed UTC+5
+    from datetime import timedelta, timezone as _tz
+    PKT = _tz(timedelta(hours=5), "PKT")
 
 
 class TestRecurrenceMath(unittest.TestCase):

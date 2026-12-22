@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import shutil
 import sys
 import time
@@ -201,6 +202,27 @@ def list_running_processes(limit: int = 100) -> dict:
         return {"ok": True, "verified": True, "source": "procfs",
                 "count": len(processes), "processes": processes,
                 "message": f"{len(processes)} running process(es)."}
+    if platform.system() == "Windows":
+        # Built-in tasklist, argv form (no shell), CSV output.
+        try:
+            import csv as _csv
+            import io as _io
+            import subprocess as _sp
+            out = _sp.run(["tasklist", "/fo", "csv", "/nh"],
+                          capture_output=True, text=True, timeout=15)
+            processes = []
+            for row in _csv.reader(_io.StringIO(out.stdout or "")):
+                if len(row) >= 2 and row[1].strip().isdigit():
+                    processes.append({"pid": int(row[1]),
+                                      "name": row[0].strip()})
+                if len(processes) >= limit:
+                    break
+            if processes:
+                return {"ok": True, "verified": True, "source": "tasklist",
+                        "count": len(processes), "processes": processes,
+                        "message": f"{len(processes)} running process(es)."}
+        except Exception:
+            pass
     return {"ok": False,
             "error": ("Process listing needs the optional psutil package "
                       "on this platform (pip install psutil). "

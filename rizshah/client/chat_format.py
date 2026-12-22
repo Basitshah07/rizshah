@@ -41,7 +41,7 @@ STATE_COLORS = {
 }
 
 STATE_LABELS = {
-    CoreState.IDLE: "CORE ONLINE — hazir hoon",
+    CoreState.IDLE: "CORE ONLINE",
     CoreState.LISTENING: "SUN RAHA HOON… bolo Basit",
     CoreState.THINKING: "SOCH RAHA HOON…",
     CoreState.SPEAKING: "BOL RAHA HOON",
@@ -204,7 +204,18 @@ def mode_content(mode: str, status: dict) -> str:
         def mark(ok):
             return "ready" if ok else "NOT installed in this build"
         return "\n".join([
-            "Push-to-talk: mic button dabao, phir bolo.",
+            "Always-listening: " + (
+                "ON — bas bolo, button dabane ki zaroorat nahi."
+                if status.get("listening_on", True) else
+                "OFF — SUN RAHA button se on karo."),
+            "Privacy: awaaz sirf tab Groq Whisper ko jati hai "
+            "jab tum bolo; recording disk par save nahi hoti. "
+            "Sunna band = mic bilkul off.",
+            "Barge-in: " + (
+                "ON — mere bolte waqt bolo ge to main ruk kar "
+                "sununga (headphones par sab se reliable)."
+                if status.get("barge_in_enabled", True) else
+                "OFF — rokne ke liye ⏹ RUKO button dabao."),
             f"SpeechRecognition: {mark(voice.get('speech_recognition'))}",
             f"PyAudio (microphone): {mark(voice.get('pyaudio'))}",
             f"edge-tts (voice reply): {mark(voice.get('edge_tts'))}",
@@ -241,7 +252,7 @@ def mode_content(mode: str, status: dict) -> str:
             "• Screen sirf tumhare command/toggle par dekhta hai; "
             "LIVE WATCH default OFF, frame disk par save nahi hota",
             "• Screen action: pehle steps ki approval, final Send "
-            "ki alag approval, STOP button hamesha hazir",
+            "ki alag approval, STOP button hamesha available",
             "• Secrets memory mein store nahi hote",
             f"Memory: {'enabled' if status.get('memory_enabled', True) else 'disabled'}"
             " (SQLite, local)",

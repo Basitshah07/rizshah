@@ -174,7 +174,7 @@ class MicRecorder:
                     raise VoiceUnavailable(
                         "I did not hear anything. Press the mic "
                         "button and speak within a few seconds — "
-                        "Bolain Basit, sun raha hoon.")
+                        "Bolo Basit, sun raha hoon.")
         finally:
             try:
                 stream.stop_stream()
@@ -230,35 +230,70 @@ class WhisperVoiceInput:
     def available(self) -> bool:
         return True  # fallback decides; errors stay honest
 
+    def transcribe_pcm(self, pcm: bytes) -> Transcript:
+        """Transcribe already-captured PCM (always-listening VAD
+        utterance, v0.14.1). Whisper primary; Google fallback on
+        the same audio via SpeechRecognition AudioData."""
+        provider = self._provider()
+        whisper_error = None
+        if provider is not None and \
+                hasattr(provider, "transcribe_audio"):
+            try:
+                raw = provider.transcribe_audio(prepare_wav(pcm))
+            except VoiceUnavailable:
+                raise
+            except Exception as exc:
+                whisper_error = exc
+            else:
+                heard = (raw or "").strip()
+                text = transliterate_urdu_to_roman(heard)
+                if text:
+                    transcript = normalize_transcript(
+                        text, provider=self.name)
+                    transcript.heard = heard
+                    return transcript
+                whisper_error = VoiceUnavailable(
+                    "Whisper transcript khaali aaya.")
+        # Google fallback on the captured audio itself.
+        try:
+            import speech_recognition as sr
+            recognizer = sr.Recognizer()
+            audio = sr.AudioData(pcm, SAMPLE_RATE, 2)
+            for language in ("ur-PK", "en-US"):
+                try:
+                    raw = recognizer.recognize_google(
+                        audio, language=language)
+                except Exception:
+                    continue
+                heard = (raw or "").strip()
+                text = transliterate_urdu_to_roman(heard)
+                if text:
+                    transcript = normalize_transcript(
+                        text, provider="google-web-speech")
+                    transcript.heard = heard
+                    return transcript
+        except Exception:
+            pass
+        raise VoiceUnavailable(
+            "Awaaz saaf samajh nahi aayi. Thoda qareeb se, "
+            "aaram se dobara bolo."
+            + (f" (Whisper: {whisper_error})"
+               if whisper_error else ""))
+
     def listen_once(self, timeout: float = 6.0,
                     phrase_time_limit: float = 30.0) -> Transcript:
         provider = self._provider()
         if provider is not None and \
                 hasattr(provider, "transcribe_audio"):
+            pcm = self._recorder.record_pcm(
+                max_seconds=min(phrase_time_limit, MAX_SECONDS),
+                no_speech_timeout=timeout)
             try:
-                pcm = self._recorder.record_pcm(
-                    max_seconds=min(phrase_time_limit, MAX_SECONDS),
-                    no_speech_timeout=timeout)
-                wav = prepare_wav(pcm)
-                raw = provider.transcribe_audio(wav)
-            except VoiceUnavailable:
-                raise  # mic/silence problem: fallback won't help
-            except Exception as exc:
-                # Whisper/API failure -> Google fallback, but keep
-                # the reason if fallback also fails.
+                return self.transcribe_pcm(pcm)
+            except VoiceUnavailable as exc:
                 return self._fallback_listen(
                     timeout, phrase_time_limit,
                     whisper_error=exc)
-            heard = (raw or "").strip()
-            text = transliterate_urdu_to_roman(heard)
-            if not text:
-                return self._fallback_listen(
-                    timeout, phrase_time_limit,
-                    whisper_error=VoiceUnavailable(
-                        "Whisper transcript khaali aaya."))
-            transcript = normalize_transcript(text, provider=self.name)
-            transcript.heard = heard
-            return transcript
         return self._fallback_listen(timeout, phrase_time_limit)
 
     def _fallback_listen(self, timeout, phrase_time_limit,

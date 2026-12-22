@@ -63,6 +63,9 @@ a = Analysis(
         "rizshah.screen.watch",
         "rizshah.screen.gui_actions",
         "rizshah.voice.whisper",
+        # v0.14.1 always-listening + barge-in
+        "rizshah.voice.always_listen",
+        "rizshah.voice.barge_in",
         "pyautogui",
     ],
     hookspath=[],

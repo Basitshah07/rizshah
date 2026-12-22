@@ -159,7 +159,7 @@ class BrainPromptAndParsingTests(unittest.TestCase):
     def test_prompt_language_rule_and_tools(self):
         prompt = brain_system_prompt("roman_urdu",
                                      self.agent.registry)
-        self.assertIn("ONLY in natural", prompt)
+        self.assertIn("ONLY in simple, natural", prompt)
         self.assertIn("Roman Urdu", prompt)
         self.assertIn("NEVER use Devanagari", prompt)
         self.assertIn("open_application", prompt)

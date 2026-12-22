@@ -5,7 +5,8 @@ Basit selected this design on 2026-12-22 after rejecting v0.11.1
 three for real:
 - Commands run on a QThread worker; the UI never freezes, feedback
   (bubble + THINKING state + typing indicator) is instant.
-- Mic push-to-talk is wired to live speech recognition and replies
+- Always-listening voice (v0.14.1): no mic button, VAD
+  captures speech automatically; barge-in stops TTS
   are spoken with edge-tts (see rizshah/voice/live.py). Failures show
   the exact reason in chat — never silence, never placeholder text.
 - Premium glass HUD: layered translucent panels, detailed
@@ -28,10 +29,11 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 try:
-    from PySide6.QtCore import Qt, QThread, QTimer, Signal
+    from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
     from PySide6.QtGui import (QColor, QFont, QLinearGradient, QPainter,
                                QPen, QRadialGradient)
-    from PySide6.QtWidgets import (QApplication, QComboBox, QDialog,
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
+                                   QDialog,
                                    QFrame, QHBoxLayout, QLabel,
                                    QLineEdit, QMainWindow, QMessageBox,
                                    QPushButton, QScrollArea, QSizePolicy,
@@ -48,6 +50,9 @@ from ..ai.config import (PROVIDERS, AIConfig, clean_api_key,
                          setup_hint_text, validate_key)
 from ..voice.live import (LiveVoiceInput, LiveVoiceOutput,
                           VoiceUnavailable, voice_dependency_status)
+from ..voice.always_listen import (AlwaysListener,
+                                     is_hallucination,
+                                     is_stop_command)
 from ..voice.whisper import WhisperVoiceInput
 from .chat_format import (MODES, QUICK_CHIPS, CoreState,
                           CoreStateMachine, bubble_html, mode_content,
@@ -66,7 +71,7 @@ CODE_LINES = [
     "    memory.save('task complete')",
     "    speak('Basit, kaam ho gaya.', voice='ur-PK')",
     "",
-    "core.state = LISTENING  # mic open, push-to-talk",
+    "core.state = LISTENING  # always listening, VAD on",
     "waveform.pulse(amplitude=voice.level)",
     "rings.rotate(counter=True, speed=state.spin)",
     "audit.log(event='command', intent=intent.name)",
@@ -104,6 +109,9 @@ QPushButton#modeActive { background: #0E7490; color: white;
     border: 1px solid #22D3EE; }
 QPushButton#mic { border-radius: 26px; font-size: 13px;
     font-weight: 800; letter-spacing: 1px; padding: 12px 18px; }
+QPushButton#micSpeaking { border-radius: 26px; font-size: 13px;
+    font-weight: 800; padding: 12px 18px; background: #7F1D1D;
+    color: #FECACA; border: 1px solid #EF4444; }
 QPushButton#micListening { border-radius: 26px; font-size: 13px;
     font-weight: 800; background: #065F46; color: white;
     border: 2px solid #34D399; padding: 12px 18px; }
@@ -385,19 +393,20 @@ class CommandWorker(QThread):
 
 
 class VoiceWorker(QThread):
-    """One push-to-talk listen, off the UI thread.
-    heard(text, raw_heard, provider) — raw_heard powers the
-    "Maine suna: ..." bubble (v0.14 voice clarity)."""
+    """Transcribe one always-listening utterance (captured PCM)
+    off the UI thread. heard(text, raw_heard, provider) powers
+    the "Maine suna: ..." bubble."""
     heard = Signal(str, str, str)
     failed = Signal(str)
 
-    def __init__(self, voice_input, parent=None):
+    def __init__(self, voice_input, pcm: bytes, parent=None):
         super().__init__(parent)
         self._voice_input = voice_input
+        self._pcm = pcm
 
     def run(self):
         try:
-            transcript = self._voice_input.listen_once()
+            transcript = self._voice_input.transcribe_pcm(self._pcm)
             self.heard.emit(transcript.text,
                             getattr(transcript, "heard", "")
                             or transcript.text,
@@ -406,8 +415,15 @@ class VoiceWorker(QThread):
             self.failed.emit(str(exc))
         except Exception as exc:
             self.failed.emit(
-                f"Voice input failed ({exc.__class__.__name__}: {exc}). "
-                "Text commands still work.")
+                f"Voice samajh nahi aayi ({exc.__class__.__name__}: "
+                f"{exc}). Dobara bolo ya likh do.")
+
+
+class _VoiceSignals(QObject):
+    """Bridge: listener thread -> UI thread (queued signals)."""
+    utterance = Signal(bytes)
+    barge = Signal()
+    error = Signal(str)
 
 
 class WatchWorker(QThread):
@@ -454,8 +470,9 @@ class ScreenPlanWorker(QThread):
 
 
 class SpeakWorker(QThread):
-    """edge-tts synthesis + playback, off the UI thread."""
-    done = Signal()
+    """edge-tts synthesis + playback, off the UI thread.
+    Stoppable mid-speech via voice_output.stop() (barge-in)."""
+    done = Signal(dict)
     failed = Signal(str)
 
     def __init__(self, voice_output: LiveVoiceOutput, text, language,
@@ -467,8 +484,9 @@ class SpeakWorker(QThread):
 
     def run(self):
         try:
-            self._voice_output.speak_blocking(self._text, self._language)
-            self.done.emit()
+            result = self._voice_output.speak_blocking(
+                self._text, self._language)
+            self.done.emit(result or {})
         except VoiceUnavailable as exc:
             self.failed.emit(str(exc))
         except Exception as exc:
@@ -558,6 +576,24 @@ class SettingsDialog(QDialog):
             "analyze 404 de to yahan naya naam likho")
         layout.addWidget(self.vision_model_input)
 
+        # Auto barge-in (v0.14.1): bolne par RIZSHAH ruk jaye.
+        self.barge_checkbox = QCheckBox(
+            "Auto barge-in: main bolun to RIZSHAH ruk jaye aur "
+            "meri baat sune")
+        self.barge_checkbox.setChecked(
+            bool(getattr(current, "barge_in_enabled", True)))
+        layout.addWidget(self.barge_checkbox)
+        barge_note = QLabel(
+            "Headphones ke saath ye sab se reliable hai. Laptop "
+            "speakers par RIZSHAH ki apni awaaz mic mein ja kar "
+            "ghalti se rok sakti hai — aisa ho to ye band kar do. "
+            "Band ho tab bhi bolte waqt ⏹ RUKO button se rok "
+            "sakte ho. Hamesha sunna (always-listening) alag hai: "
+            "awaaz sirf tab Groq Whisper ko jati hai jab tum "
+            "bolo, recording disk par save nahi hoti.")
+        barge_note.setWordWrap(True)
+        layout.addWidget(barge_note)
+
         self.status_label = QLabel(self._initial_status_text())
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
@@ -638,7 +674,9 @@ class SettingsDialog(QDialog):
                         vision_model=(
                             self.vision_model_input.text()
                             .strip()),
-                        api_key=key)
+                        api_key=key,
+                        barge_in_enabled=(
+                            self.barge_checkbox.isChecked()))
 
     def _validated(self, config: AIConfig) -> bool:
         """Prefix gate: wrong/incomplete copy is explained and
@@ -771,6 +809,26 @@ class RizshahWindow(QMainWindow):
         self.voice_output = LiveVoiceOutput()
         self.muted = False
         self._busy = False
+        # Always-listening (v0.14.1): no mic button. Listener
+        # owns the mic; utterances queue while a command runs or
+        # an approval dialog is open — never lost, never doubled.
+        self._listening_on = True
+        self._speaking = False
+        self._speak_worker = None
+        self._transcribing = False
+        self._modal_open = False
+        self._utterance_queue: list[bytes] = []
+        self._text_queue: list[str] = []
+        self._voice_signals = _VoiceSignals()
+        self._voice_signals.utterance.connect(self._on_utterance)
+        self._voice_signals.barge.connect(self._on_barge_in)
+        self._voice_signals.error.connect(self._on_listener_error)
+        self.listener = AlwaysListener(
+            on_utterance=self._voice_signals.utterance.emit,
+            on_barge=self._voice_signals.barge.emit,
+            on_error=self._voice_signals.error.emit,
+            barge_enabled=bool(getattr(
+                self.agent.ai_config, "barge_in_enabled", True)))
         self._workers: list[QThread] = []
         self._last_intent = ""
         self._last_status = ""
@@ -814,10 +872,11 @@ class RizshahWindow(QMainWindow):
         self._set_mode("CORE")
         self._add_bubble(
             "rizshah",
-            "Assalamualaikum Basit. Main RIZSHAH hoon, hazir hoon. "
-            "Mic dabaa kar bolo ya neeche command likho — Roman Urdu "
-            "mein bolo ge to Roman Urdu mein hi jawab dunga, awaaz "
-            "ke saath.")
+            "Assalamualaikum Basit. Main RIZSHAH hoon. "
+            "Main hamesha sun raha hoon — button dabane ki zaroorat "
+            "nahi, bas bolo. Roman Urdu mein bolo ge to Roman Urdu "
+            "mein hi jawab dunga. Sunna band karna ho to neeche "
+            "SUN RAHA button dabao.")
         if self.agent.ai_status().get("brain_state") == "no_key":
             self._add_bubble("system", setup_hint_text())
         # LIVE WATCH poll timer — only ticks work when Basit
@@ -826,6 +885,10 @@ class RizshahWindow(QMainWindow):
         self._watch_timer.timeout.connect(self._poll_watch)
         self._watch_timer.start(3000)
         self.command_input.setFocus()
+        # Always listening from startup (Basit's direction).
+        # Failure is shown honestly via _on_listener_error.
+        self.listener.start()
+        self._refresh_listen_button()
 
     # -- layout pieces -----------------------------------------------------
     def _build_header(self):
@@ -972,17 +1035,24 @@ class RizshahWindow(QMainWindow):
     def _build_command_bar(self):
         row = QHBoxLayout()
         row.setSpacing(10)
-        self.mic_button = QPushButton("🎙 MIC")
-        self.mic_button.setObjectName("mic")
+        # No push-to-talk (v0.14.1): this is the always-listening
+        # indicator + pause toggle. While RIZSHAH speaks it
+        # becomes ⏹ RUKO (stop + listen).
+        self.mic_button = QPushButton("● SUN RAHA HOON")
+        self.mic_button.setObjectName("micListening")
         self.mic_button.setToolTip(
-            "Push-to-talk: dabao, phir Roman Urdu ya English mein bolo")
-        self.mic_button.clicked.connect(self._listen)
+            "RIZSHAH hamesha sun raha hai — bas bolo, button "
+            "dabane ki zaroorat nahi. Click = sunna pause/resume. "
+            "Bolte waqt ye ⏹ RUKO ban jata hai.")
+        self.mic_button.clicked.connect(self._listen_button_clicked)
         row.addWidget(self.mic_button)
         self.command_input = QLineEdit()
         self.command_input.setPlaceholderText(
             "Command likho… masalan: Chrome kholo / system info dikhao")
         self.command_input.returnPressed.connect(
             lambda: self._submit(self.command_input.text()))
+        self.command_input.textChanged.connect(
+            self._on_command_text_changed)
         row.addWidget(self.command_input, 1)
         self.send_button = QPushButton("SEND ➤")
         self.send_button.setObjectName("send")
@@ -1004,12 +1074,7 @@ class RizshahWindow(QMainWindow):
         self.state_label.setStyleSheet(
             f"color:{self.sm.color}; font-size:13px; font-weight:700;"
             "letter-spacing:2px;")
-        listening = self.sm.state is CoreState.LISTENING
-        self.mic_button.setObjectName(
-            "micListening" if listening else "mic")
-        self.mic_button.setText("● SUN RAHA" if listening else "🎙 MIC")
-        self.mic_button.style().unpolish(self.mic_button)
-        self.mic_button.style().polish(self.mic_button)
+        self._refresh_listen_button()
         self.status_pill.setText(
             "● CORE ONLINE" if self.sm.state is not CoreState.ERROR
             else "● MASLA — CHAT DEKHO")
@@ -1017,13 +1082,21 @@ class RizshahWindow(QMainWindow):
     def _set_busy(self, busy: bool):
         self._busy = busy
         self.send_button.setEnabled(not busy)
-        self.mic_button.setEnabled(not busy)
+        # Listen/RUKO button stays enabled always: utterances
+        # queue while busy, and speech must be stoppable.
+        self.mic_button.setEnabled(True)
         for chip in self.chip_buttons:
             chip.setEnabled(not busy)
+        if not busy:
+            QTimer.singleShot(50, self._process_utterance_queue)
 
     def _open_settings(self):
         dialog = SettingsDialog(self.agent, self)
         dialog.exec()
+        # Barge toggle saves even if key save was cancelled.
+        self.agent.set_barge_in(dialog.barge_checkbox.isChecked())
+        self.listener.barge_enabled = bool(getattr(
+            self.agent.ai_config, "barge_in_enabled", True))
         outcome = dialog.outcome or {}
         if not outcome.get("saved"):
             return
@@ -1059,6 +1132,8 @@ class RizshahWindow(QMainWindow):
 
     def _toggle_mute(self):
         self.muted = not self.muted
+        if self.muted and self._speaking:
+            self._stop_speaking()
         self.mute_button.setText("VOICE OFF" if self.muted else "VOICE ON")
         self._add_bubble(
             "system",
@@ -1078,9 +1153,11 @@ class RizshahWindow(QMainWindow):
         if mode == "VOICE":
             self._add_bubble(
                 "system",
-                "Voice mode: neeche MIC button dabao aur bolo. "
-                "Roman Urdu bolo ge to jawab bhi Roman Urdu awaaz "
-                "mein milega.")
+                "Voice mode: main hamesha sun raha hoon, button "
+                "dabane ki zaroorat nahi — bas bolo. Roman Urdu "
+                "bolo ge to jawab bhi Roman Urdu awaaz mein "
+                "milega. Mere bolte waqt bolo ge to main ruk "
+                "kar tumhari baat sununga.")
 
     def _refresh_mode_info(self):
         status = {
@@ -1093,6 +1170,9 @@ class RizshahWindow(QMainWindow):
             "last_status": self._last_status,
             "memory_enabled": self.agent.store.memory_enabled(),
             "ai_status": self.agent.ai_status(),
+            "listening_on": self._listening_on,
+            "barge_in_enabled": bool(getattr(
+                self.agent.ai_config, "barge_in_enabled", True)),
         }
         self.mode_info.setText(mode_content(self._mode, status))
 
@@ -1184,6 +1264,8 @@ class RizshahWindow(QMainWindow):
         text = (text or "").strip()
         if not text:
             return
+        if self._speaking:
+            self._stop_speaking()  # new command interrupts speech
         if self._busy:
             self._add_bubble(
                 "system",
@@ -1234,6 +1316,7 @@ class RizshahWindow(QMainWindow):
             self._set_busy(False)
             self._set_state(CoreState.IDLE)
             self._add_bubble("rizshah", reply)
+            self._modal_open = True
             answer = QMessageBox.question(
                 self, "RIZSHAH — Screen action approval",
                 "Ye steps screen par karun?\n\n"
@@ -1241,6 +1324,8 @@ class RizshahWindow(QMainWindow):
                 + "\n\nSend wala step hoga to us se pehle "
                 "alag approval mangunga.",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            self._modal_open = False
+            QTimer.singleShot(60, self._process_utterance_queue)
             if answer == QMessageBox.Yes:
                 self._add_bubble(
                     "system", "Approval mil gaya — screen par "
@@ -1258,11 +1343,14 @@ class RizshahWindow(QMainWindow):
             self._set_state(CoreState.IDLE)
             self._add_bubble("rizshah", reply)
             summary = result.get("summary") or reply
+            self._modal_open = True
             answer = QMessageBox.question(
                 self, "RIZSHAH — Approval chahiye",
                 f"{summary}\n\nYe kaam karun? Approve karne par hi "
                 "aage barhunga.",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            self._modal_open = False
+            QTimer.singleShot(60, self._process_utterance_queue)
             if answer == QMessageBox.Yes:
                 self._add_bubble("system",
                                  "Approval mil gaya — kaam jaari hai.")
@@ -1286,38 +1374,130 @@ class RizshahWindow(QMainWindow):
             self._set_state(CoreState.IDLE)
         self._speak(reply, language)
 
-    # -- voice flow ---------------------------------------------------------------
-    def _listen(self):
-        if self._busy:
+    # -- always-listening voice flow (v0.14.1) ----------------------
+    def _refresh_listen_button(self):
+        if not hasattr(self, "mic_button"):
             return
-        self._set_busy(True)
-        self.mic_button.setEnabled(True)  # shows SUN RAHA state
+        if self._speaking:
+            self.mic_button.setObjectName("micSpeaking")
+            self.mic_button.setText("⏹ RUKO")
+        elif self._listening_on:
+            self.mic_button.setObjectName("micListening")
+            self.mic_button.setText("● SUN RAHA HOON")
+        else:
+            self.mic_button.setObjectName("mic")
+            self.mic_button.setText("○ SUNNA BAND")
+        self.mic_button.style().unpolish(self.mic_button)
+        self.mic_button.style().polish(self.mic_button)
+
+    def _listen_button_clicked(self):
+        if self._speaking:
+            # Manual interrupt: stop speech, listen to Basit.
+            self._stop_speaking()
+            self._add_bubble(
+                "system", "Theek hai Basit, ruk gaya hoon. Bolo.")
+            return
+        self._listening_on = not self._listening_on
+        if self._listening_on:
+            started = self.listener.start()
+            self._add_bubble(
+                "system",
+                "● Sunna on hai — bas bolo, button dabane ki "
+                "zaroorat nahi." if started else
+                "Mic nahi khul saka — sunna on nahi hua. "
+                "Detail upar wale message mein hai.")
+            if not started:
+                self._listening_on = False
+        else:
+            self.listener.stop()  # mic stream fully closed
+            self._utterance_queue.clear()
+            self._add_bubble(
+                "system",
+                "○ Sunna band kar diya — mic bilkul off hai. "
+                "Dobara on karne ke liye SUN RAHA button dabao.")
+        self._refresh_listen_button()
+        if self._mode == "VOICE":
+            self._refresh_mode_info()
+
+    def _on_listener_error(self, message: str):
+        self._listening_on = False
+        self._refresh_listen_button()
+        self._add_bubble("system", message)
+
+    def _on_utterance(self, pcm: bytes):
+        """Speech detected (listener thread -> UI via signal).
+        Queue while transcribing / command running / approval
+        dialog open: nothing lost, nothing double-executed."""
+        self._utterance_queue.append(pcm)
+        self._process_utterance_queue()
+
+    def _process_utterance_queue(self):
+        if self._transcribing or self._busy or self._modal_open:
+            return
+        if self._text_queue:
+            self._submit(self._text_queue.pop(0))
+            return
+        if not self._utterance_queue:
+            return
+        pcm = self._utterance_queue.pop(0)
+        self._transcribing = True
         self._set_state(CoreState.LISTENING)
-        self._add_bubble(
-            "system",
-            "Bolain Basit, sun raha hoon… (Roman Urdu ya "
-            "English; 2 second khamoshi par khud ruk jaunga)")
-        worker = VoiceWorker(self.voice_input, parent=self)
+        worker = VoiceWorker(self.voice_input, pcm, parent=self)
         worker.heard.connect(self._on_heard)
         worker.failed.connect(self._on_voice_failed)
         self._track(worker)
 
     def _on_heard(self, text: str, heard: str = "",
                   provider: str = ""):
-        self._set_busy(False)
+        self._transcribing = False
         self._set_state(CoreState.IDLE)
+        # Whisper silence artifacts from noise: ignore quietly.
+        if is_hallucination(text) or is_hallucination(heard):
+            self._process_utterance_queue()
+            return
         if heard:
             self._add_bubble(
                 "system",
                 f"Maine suna: \"{heard}\""
                 + (f"  ({provider})" if provider else ""))
+        if self._busy or self._modal_open:
+            if is_stop_command(text):
+                pass  # stop handled below, immediately
+            else:
+                self._text_queue.append(text)
+                self._add_bubble(
+                    "system",
+                    "Sun liya hai — pehla kaam khatam hotay hi "
+                    "ye command chala dunga.")
+                return
+        if is_stop_command(text):
+            # "ruk jao / stop": cancel speech + screen task,
+            # drop queued utterances, answer the stop itself.
+            self._stop_speaking()
+            self.agent.stop_screen_task()
+            self.stop_button.setEnabled(False)
+            self._utterance_queue.clear()
+            self._add_bubble(
+                "rizshah",
+                "Theek hai Basit, ruk gaya hoon. Ab bolo, "
+                "kya karna hai?")
+            return
         self._submit(text)
 
     def _on_voice_failed(self, message: str):
-        self._set_busy(False)
-        self._set_state(CoreState.ERROR)
+        self._transcribing = False
+        self._set_state(CoreState.IDLE)
         self._add_bubble("system", message)
-        QTimer.singleShot(2600, lambda: self._set_state(CoreState.IDLE))
+        self._process_utterance_queue()
+
+    def _on_barge_in(self):
+        """Basit spoke over TTS: stop now, listen to him. The
+        cancelled speech never resumes; his continuing words are
+        captured as the next utterance automatically."""
+        self._stop_speaking()
+        self._add_bubble(
+            "system", "Theek hai Basit, ruk gaya hoon. Bolo, "
+            "sun raha hoon.")
 
     # -- LIVE WATCH + screen actions (v0.14) -------------------------
     def _toggle_watch(self):
@@ -1388,12 +1568,15 @@ class RizshahWindow(QMainWindow):
             self._set_busy(False)
             self._set_state(CoreState.IDLE)
             self._add_bubble("rizshah", outcome.get("message", ""))
+            self._modal_open = True
             answer = QMessageBox.question(
                 self, "RIZSHAH — FINAL SEND approval",
                 "Sab tayyar hai. Ab FINAL Send dabaa dun?\n\n"
                 "Ye alag approval hai — No kaha to kuch nahi "
                 "bheja jayega.",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            self._modal_open = False
+            QTimer.singleShot(60, self._process_utterance_queue)
             if answer == QMessageBox.Yes:
                 remaining = (self._pending_plan or [])[
                     outcome.get("executed", 0):]
@@ -1426,20 +1609,72 @@ class RizshahWindow(QMainWindow):
         self._add_bubble("system", "STOP — screen action rok "
                          "diya gaya hai.")
 
+    def _stop_speaking(self) -> bool:
+        """Interrupt TTS immediately (mic/RUKO, typing, Send,
+        barge-in, mute). Returns True if it was speaking."""
+        was = self._speaking
+        self.voice_output.stop()
+        self.listener.set_speaking(False)
+        self._speaking = False
+        self._refresh_listen_button()
+        if was and self.sm.state is CoreState.SPEAKING:
+            self._set_state(CoreState.IDLE)
+        return was
+
     def _speak(self, text: str, language: str):
         if self.muted or not (text or "").strip():
             return
+        if self._speaking:
+            self._stop_speaking()  # new reply replaces old speech
+        self._speaking = True
+        # While speaking, listener suppresses capture (echo
+        # guard) and only barge-in voice interrupts.
+        self.listener.barge_enabled = bool(getattr(
+            self.agent.ai_config, "barge_in_enabled", True))
+        self.listener.set_speaking(True)
         self._set_state(CoreState.SPEAKING)
+        self._refresh_listen_button()
         worker = SpeakWorker(self.voice_output, text, language,
                              parent=self)
+        self._speak_worker = worker
         worker.done.connect(
-            lambda: self._set_state(CoreState.IDLE))
-        worker.failed.connect(self._on_speak_failed)
+            lambda result, w=worker: self._on_speak_done(w, result))
+        worker.failed.connect(
+            lambda message, w=worker:
+            self._on_speak_failed(w, message))
         self._track(worker)
 
-    def _on_speak_failed(self, message: str):
+    def _on_speak_done(self, worker, result: dict):
+        if worker is not self._speak_worker:
+            return  # superseded/interrupted utterance: ignore
+        self._speak_worker = None
+        self._speaking = False
+        self.listener.set_speaking(False)
+        self._refresh_listen_button()
+        if self.sm.state is CoreState.SPEAKING:
+            self._set_state(CoreState.IDLE)
+        self._process_utterance_queue()
+
+    def _on_speak_failed(self, worker, message: str):
+        if worker is not self._speak_worker:
+            return
+        self._speak_worker = None
+        self._speaking = False
+        self.listener.set_speaking(False)
+        self._refresh_listen_button()
         self._set_state(CoreState.IDLE)
         self._add_bubble("system", message)
+        self._process_utterance_queue()
+
+    def closeEvent(self, event):  # noqa: N802 - Qt API
+        self._stop_speaking()
+        self.listener.stop()
+        super().closeEvent(event)
+
+    def _on_command_text_changed(self, text: str):
+        # Typing while RIZSHAH speaks = interrupt, like talking.
+        if text.strip() and self._speaking:
+            self._stop_speaking()
 
 
 def main() -> int:

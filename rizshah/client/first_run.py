@@ -47,15 +47,15 @@ def voice_test_checklist(language: str = "roman_urdu") -> list[str]:
         return [
             "Microphone laptop se connected hai aur Windows settings "
             "mein default mic selected hai.",
-            "Push-to-talk button daba kar bolo: 'RIZSHAH, system info "
-            "dikhao'.",
+            "Button dabane ki zaroorat nahi — bas bolo: 'RIZSHAH, "
+            "system info dikhao'.",
             "RIZSHAH ka jawab Roman Urdu voice mein sunai dena chahiye.",
             "Agar awaaz na aye to speaker volume aur edge-tts install "
             "check karo; text mode phir bhi chalega.",
         ]
     return [
         "Microphone is connected and selected as the Windows default.",
-        "Hold push-to-talk and say: 'RIZSHAH, show system info'.",
+        "No button needed — just say: 'RIZSHAH, show system info'.",
         "You should hear the reply in an English voice.",
         "If there is no audio, check speaker volume and the edge-tts "
         "install; text mode still works.",

@@ -171,6 +171,10 @@ class AIConfig:
     model: str = ""
     vision_model: str = ""  # screen analysis (v0.14), editable
     api_key: str = ""
+    # Auto barge-in (v0.14.1): speaking over RIZSHAH stops it and
+    # starts listening. Default ON; Settings toggle for speakers
+    # where echo may false-trigger.
+    barge_in_enabled: bool = True
 
     def __post_init__(self):
         if self.provider not in PROVIDERS:
@@ -201,6 +205,7 @@ class AIConfig:
                 "vision_model": self.vision_model,
                 "configured": self.configured,
                 "masked_key": self.masked_key(),
+                "barge_in_enabled": self.barge_in_enabled,
                 "label": PROVIDERS[self.provider]["label"]}
 
 
@@ -239,7 +244,9 @@ def load_config(path: Path | None = None) -> AIConfig:
     return AIConfig(provider=str(data.get("provider") or DEFAULT_PROVIDER),
                     model=str(data.get("model") or ""),
                     vision_model=str(data.get("vision_model") or ""),
-                    api_key=str(data.get("api_key") or ""))
+                    api_key=str(data.get("api_key") or ""),
+                    barge_in_enabled=bool(
+                        data.get("barge_in_enabled", True)))
 
 
 def save_config(config: AIConfig, path: Path | None = None) -> Path:
@@ -247,7 +254,8 @@ def save_config(config: AIConfig, path: Path | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"provider": config.provider, "model": config.model,
                "vision_model": config.vision_model,
-               "api_key": config.api_key}
+               "api_key": config.api_key,
+               "barge_in_enabled": config.barge_in_enabled}
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     try:

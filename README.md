@@ -278,3 +278,30 @@ permission/approval gate.
 - Laptop verification pending: live vision/Whisper quality,
   pyautogui clicks aur preview model availability Basit ke
   laptop par hi confirm hongay.
+
+### v0.14.1 — plain Urdu, always-listening, barge-in
+
+- **Urdu style**: seedhi, saaf Islamabad/Lahore wali Roman Urdu,
+  chhote jumlay. Pathan/Pashto-flavored lehja, rangeen/poetic/
+  filmy alfaaz, zyada slang aur purani Urdu mana hai (system
+  prompt mein saaf likha hai). English mirroring waisa hi hai.
+- **Always-listening (no mic button)**: RIZSHAH ON ho to hamesha
+  sunta hai — bas bolo, wohi command hai. VAD speech detect karke
+  utterance Whisper ko bhejta hai; "Maine suna: ..." bubble har
+  dafa dikhta hai. Neeche ● SUN RAHA HOON indicator + pause
+  toggle hamesha visible hai.
+- **Privacy**: awaaz sirf tab Groq Whisper ko jati hai jab speech
+  detect ho (Basit ki apni key se); recording disk par save nahi
+  hoti. Sunna band karne se mic stream bilkul band ho jata hai.
+- **Barge-in**: RIZSHAH bol raha ho aur Basit beech mein bole to
+  woh ruk kar sunta hai (Settings toggle, default ON; headphones
+  par sab se reliable, speakers par echo se ghalti se ruk sakta
+  hai). ⏹ RUKO button, typing ya Send bhi speech rok deta hai.
+  Apni TTS awaaz kabhi command nahi banti (echo guard).
+- **Short spoken replies**: awaaz mein max 2-3 chhote jumlay;
+  lambi tafseel chat bubble mein rehti hai.
+- "Ruk jao / stop" bolne se speech + screen task ruk jata hai.
+  Command chalte waqt boli gayi baat queue mein rehti hai, kho
+  nahi jati, double-execute bhi nahi hoti.
+- Laptop verification pending: asal Urdu tone, VAD/barge-in
+  Basit ke mic/speakers par hi confirm hongay.

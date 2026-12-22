@@ -41,7 +41,7 @@ class ProviderUnavailable(RuntimeError):
 # commonly blocked by Cloudflare in front of api.groq.com (403,
 # error 1010) even with a perfectly valid key. Identify honestly
 # as RIZSHAH instead.
-USER_AGENT = ("RIZSHAH/0.14.0 (Windows; "
+USER_AGENT = ("RIZSHAH/0.14.1 (Windows; "
               "+https://github.com/Basitshah07/rizshah)")
 
 
@@ -77,17 +77,17 @@ class AIResponse:
 
 
 def system_prompt(language: str) -> str:
+    # One shared style rule (brain.language_rule): plain Islamabad/
+    # Lahore Roman Urdu, no Pathan/Pashto-flavored or colorful/
+    # poetic/filmy language (Basit's v0.14.1 feedback), short
+    # spoken replies. Imported here to avoid a second copy drifting.
+    from .brain import language_rule
     lang = reply_language(language)
-    rule = (
-        "The user is speaking Roman Urdu. Reply ONLY in Roman Urdu "
-        "(Urdu written in Latin letters), exactly like the user. Never "
-        "switch to English, never use Devanagari or Urdu script."
-        if lang == ROMAN_URDU else
-        "The user is speaking English. Reply in English.")
     return (
         "You are RIZSHAH, Basit Shah's personal desktop AI agent. "
-        "Be honest, never claim an action happened unless a tool verified "
-        "it, and ask for approval before risky actions. " + rule)
+        "Be plain, direct and honest. Never claim an action "
+        "happened unless a tool verified it, and ask for approval "
+        "before risky actions.\n\n" + language_rule(lang))
 
 
 def _default_http_post(url: str, payload: dict, headers: dict,
@@ -165,17 +165,17 @@ class OfflineRuleProvider:
         lang = reply_language(language or detect_language(user_text))
         t = user_text.lower()
         if any(w in t for w in ("assalamualaikum", "salam", "hello", "hi ")):
-            text = ("Walaikum assalam Basit. Main RIZSHAH hoon, hazir hoon. "
-                    "Batao kya karna hai?"
+            text = ("Walaikum assalam Basit. Main RIZSHAH hoon. "
+                    "Batao, kya karna hai?"
                     if lang == ROMAN_URDU else
                     "Hello Basit, RIZSHAH here and ready. What shall we do?")
         elif any(w in t for w in ("kya kar sakte", "kya kar sakty",
                                   "what can you do", "help", "madad")):
-            text = ("Main abhi ye kar sakta hoon: application kholna, files "
-                    "dhoondna, folder banana approval ke saath, downloads "
+            text = ("Main ye kar sakta hoon: app kholna, files dhoondna, "
+                    "approval ke saath folder banana, Downloads "
                     "organize ka preview, system info, reminder aur "
-                    "screenshot approval ke saath. Bara AI model lagne par "
-                    "main aur zyada samajhdar ho jaunga."
+                    "screenshot. AI brain connect ho to main har "
+                    "baat samajh sakta hoon."
                     if lang == ROMAN_URDU else
                     "Right now I can open applications, search files, "
                     "create folders with approval, preview organizing "
@@ -183,13 +183,13 @@ class OfflineRuleProvider:
                     "screenshots with approval. A larger AI model will "
                     "make me smarter.")
         elif any(w in t for w in ("shukriya", "thank")):
-            text = ("Koi baat nahi Basit, ye mera kaam hai."
+            text = ("Koi baat nahi Basit."
                     if lang == ROMAN_URDU else
                     "Any time, Basit. That is what I am here for.")
         else:
-            text = ("Basit, is sawal ka jawab dene ke liye mujhe AI model "
-                    "chahiye jo abhi connect nahi hai. Main jhoota jawab "
-                    "nahi dunga. Filhal mujhe koi kaam bolo, jaise "
+            text = ("Basit, is sawal ke liye AI brain connect hona chahiye, "
+                    "jo abhi nahi hai. Main ghalat jawab nahi dunga. "
+                    "Filhal koi kaam bolo, jaise "
                     "'Chrome kholo' ya 'downloads organize karo'."
                     if lang == ROMAN_URDU else
                     "Basit, answering that needs an AI model that is not "

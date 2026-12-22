@@ -179,37 +179,92 @@ class LiveVoiceInput:
 
 # -- spoken output ---------------------------------------------------------
 
-def _play_mp3_windows(path: str) -> None:
-    """Play an mp3 through winmm MCI (blocking until finished).
+_MCI_ALIAS = "rizshah_voice"
+
+
+def _mci(command: str) -> int:
+    import ctypes
+    return ctypes.windll.winmm.mciSendStringW(command, None, 0, None)
+
+
+def _stop_mp3_windows() -> None:
+    """Stop+close current MCI playback from ANY thread (barge-in,
+    v0.14.1). Safe to call when nothing is playing."""
+    try:
+        _mci(f"stop {_MCI_ALIAS}")
+    except Exception:
+        pass
+    try:
+        _mci(f"close {_MCI_ALIAS}")
+    except Exception:
+        pass
+
+
+def _play_mp3_windows(path: str, stop_event=None) -> None:
+    """Play an mp3 through winmm MCI (blocking until finished or
+    stopped). Playback is stoppable mid-file: another thread calls
+    _stop_mp3_windows() (MCI stop+close on the same alias), which
+    ends the wait here; the finally-close is then a harmless no-op,
+    so no orphan audio is left playing.
 
     Fixed MCI command strings with a generated temp path only — no
     user text ever reaches this, and no shell is involved.
     """
-    import ctypes
-    winmm = ctypes.windll.winmm
-    alias = "rizshah_voice"
-    winmm.mciSendStringW(f'close {alias}', None, 0, None)
-    opened = winmm.mciSendStringW(
-        f'open "{path}" type mpegvideo alias {alias}', None, 0, None)
+    _mci(f"close {_MCI_ALIAS}")
+    opened = _mci(
+        f'open "{path}" type mpegvideo alias {_MCI_ALIAS}')
     if opened != 0:
         raise VoiceUnavailable(
             "Windows could not open the voice audio for playback.")
     try:
-        winmm.mciSendStringW(f'play {alias} wait', None, 0, None)
+        if stop_event is not None and stop_event.is_set():
+            return  # interrupted before playback even started
+        _mci(f"play {_MCI_ALIAS} wait")
     finally:
-        winmm.mciSendStringW(f'close {alias}', None, 0, None)
+        _mci(f"close {_MCI_ALIAS}")
 
 
 class LiveVoiceOutput:
     """edge-tts synthesis + Windows playback (blocking; use a thread)."""
     name = "edge-tts+winmm"
 
-    def __init__(self, synthesizer=None, player=None, platform=None):
+    def __init__(self, synthesizer=None, player=None, platform=None,
+                 player_stop=None):
         # Injectable for tests; defaults are the real implementations.
         self._synthesizer = synthesizer
         self._player = player
+        self._player_stop = player_stop
         self._platform = platform or sys.platform
         self._lock = threading.Lock()
+        # Barge-in state (v0.14.1): generation counter so a stop
+        # aimed at the current utterance can never kill the next.
+        self._generation = 0
+        self._stopped_generation = -1
+        self._speaking = False
+        self._stop_event = threading.Event()
+
+    @property
+    def is_speaking(self) -> bool:
+        return self._speaking
+
+    def stop(self) -> bool:
+        """Interrupt current speech NOW (mic press / typing /
+        barge-in). Returns True if something was speaking. The
+        cancelled utterance never resumes."""
+        was = self._speaking
+        self._stopped_generation = self._generation
+        self._stop_event.set()
+        stopper = self._player_stop
+        if stopper is None and self._player is not None:
+            stopper = getattr(self._player, "stop", None)
+        if stopper is not None:
+            try:
+                stopper()
+            except Exception:
+                pass
+        elif self._platform == "win32":
+            _stop_mp3_windows()
+        return was
 
     def available(self) -> bool:
         if self._synthesizer is not None:
@@ -253,18 +308,39 @@ class LiveVoiceOutput:
                 "Voice playback runs on Windows; this machine is "
                 f"{self._platform}. The reply is on screen.")
         with self._lock:
+            self._generation += 1
+            generation = self._generation
+            self._stop_event = threading.Event()
+            self._speaking = True
+            interrupted = False
             fd, path = tempfile.mkstemp(prefix="rizshah-voice-",
                                         suffix=".mp3")
             os.close(fd)
             try:
                 self._synthesize(reply.text, reply.tts_voice, path)
-                player = self._player or _play_mp3_windows
-                player(path)
+                if self._stopped_generation >= generation or \
+                        self._stop_event.is_set():
+                    interrupted = True  # stopped during synthesis
+                else:
+                    player = self._player or _play_mp3_windows
+                    import inspect
+                    if len(inspect.signature(player).parameters) >= 2:
+                        player(path, self._stop_event)
+                    else:
+                        player(path)  # simple injected players
+                    interrupted = bool(
+                        self._stopped_generation >= generation
+                        or self._stop_event.is_set())
             finally:
+                self._speaking = False
                 try:
                     os.remove(path)
                 except OSError:
                     pass
-        return {"ok": True, "spoken": True, "provider": self.name,
+        return {"ok": True, "spoken": not interrupted,
+                "interrupted": interrupted,
+                "provider": self.name,
                 "language": reply.language,
-                "tts_voice": reply.tts_voice}
+                "tts_voice": reply.tts_voice,
+                "spoken_text": reply.text,
+                "truncated": reply.truncated}

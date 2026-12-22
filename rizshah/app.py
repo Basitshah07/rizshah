@@ -146,6 +146,14 @@ class Rizshah:
         self._ai_last_test = None  # new config: unproven until tested
         return self.ai_status()
 
+    def set_barge_in(self, enabled: bool) -> bool:
+        """Persist auto barge-in toggle (v0.14.1) without touching
+        the saved key/provider or brain-connected state."""
+        self.ai_config.barge_in_enabled = bool(enabled)
+        from .ai.config import save_config
+        save_config(self.ai_config)
+        return self.ai_config.barge_in_enabled
+
     def test_ai_connection(self, config) -> dict:
         config.api_key = clean_api_key(config.api_key)
         if config.configured:
@@ -545,7 +553,8 @@ class Rizshah:
                                     self._history(conversation_id),
                                     language=language)
             reply = ai.text
-            if "AI model" in reply or "connect nahi" in reply:
+            if "AI model" in reply or "connect nahi" in reply \
+                    or "connect hona chahiye" in reply:
                 reply = reply + "\n\n" + setup_hint_text()
             result_dict = {"status": "chat", "summary": reply,
                            "steps": [], "provider": ai.provider}

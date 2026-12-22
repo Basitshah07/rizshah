@@ -25,6 +25,9 @@ PROVIDERS = {
         "label": "Groq (FREE — recommended)",
         "base_url": "https://api.groq.com/openai/v1",
         "default_model": "openai/gpt-oss-120b",
+        # Dec 2026: only FREE Groq vision model (preview — may
+        # retire, hence editable in Settings). Llama 4 Scout gone.
+        "default_vision_model": "qwen/qwen3.8-27b",
         "key_url": "https://console.groq.com/keys",
         "key_prefix": "gsk_",
         "paid": False,
@@ -33,6 +36,7 @@ PROVIDERS = {
         "label": "Grok by xAI (paid credits)",
         "base_url": "https://api.x.ai/v1",
         "default_model": "grok-4.3",
+        "default_vision_model": "grok-4.3",
         "key_url": "https://console.x.ai",
         "key_prefix": "xai-",
         "paid": True,
@@ -165,6 +169,7 @@ def connection_error_text(provider: str, kind: str,
 class AIConfig:
     provider: str = DEFAULT_PROVIDER
     model: str = ""
+    vision_model: str = ""  # screen analysis (v0.14), editable
     api_key: str = ""
 
     def __post_init__(self):
@@ -172,6 +177,9 @@ class AIConfig:
             self.provider = DEFAULT_PROVIDER
         if not self.model:
             self.model = PROVIDERS[self.provider]["default_model"]
+        if not self.vision_model:
+            self.vision_model = PROVIDERS[self.provider][
+                "default_vision_model"]
         # Paste hygiene everywhere a config is built (dialog,
         # disk load): whitespace can never be part of a real key.
         self.api_key = clean_api_key(self.api_key or "")
@@ -190,6 +198,7 @@ class AIConfig:
     def public_dict(self) -> dict:
         """Safe for UI/logs: never contains the real key."""
         return {"provider": self.provider, "model": self.model,
+                "vision_model": self.vision_model,
                 "configured": self.configured,
                 "masked_key": self.masked_key(),
                 "label": PROVIDERS[self.provider]["label"]}
@@ -229,6 +238,7 @@ def load_config(path: Path | None = None) -> AIConfig:
         return AIConfig()
     return AIConfig(provider=str(data.get("provider") or DEFAULT_PROVIDER),
                     model=str(data.get("model") or ""),
+                    vision_model=str(data.get("vision_model") or ""),
                     api_key=str(data.get("api_key") or ""))
 
 
@@ -236,6 +246,7 @@ def save_config(config: AIConfig, path: Path | None = None) -> Path:
     path = path or config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"provider": config.provider, "model": config.model,
+               "vision_model": config.vision_model,
                "api_key": config.api_key}
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")

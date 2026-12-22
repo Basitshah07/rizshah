@@ -29,7 +29,8 @@ from .voice.tts import NullTTS, make_voice_reply
 class Rizshah:
     def __init__(self, allowed_roots=None, db_path=None, provider=None,
                  tts=None, screen_service=None, ui_backend=None,
-                 search_provider=None):
+                 search_provider=None, gui_executor=None,
+                 watcher=None):
         self.store = MemoryStore(db_path or ":memory:")
         self.memory = MemoryIntelligence(self.store)
         if allowed_roots:
@@ -54,6 +55,14 @@ class Rizshah:
         # returned 401). None = not tested yet.
         self._ai_last_test: dict | None = None
         self.tts = tts or NullTTS()
+        # v0.14 LIVE WATCH + GUI actions. Watch is OFF until
+        # Basit toggles it in the HUD — never auto-starts.
+        from .screen.gui_actions import GuiActionExecutor
+        from .screen.watch import ScreenWatcher
+        self.gui_executor = gui_executor or GuiActionExecutor()
+        self.watcher = watcher or ScreenWatcher(
+            provider_getter=lambda: self.provider
+            if self._llm_ready() else None)
 
     def _build_engines(self) -> None:
         self.registry = build_registry(
@@ -238,9 +247,172 @@ class Rizshah:
         except Exception:
             return local
 
+    # -- LIVE WATCH + screen actions (v0.14) ------------------------
+    def set_live_watch(self, enabled: bool) -> dict:
+        state = self.watcher.set_enabled(enabled)
+        return {"enabled": state.enabled,
+                "status": state.status_line()}
+
+    def poll_live_watch(self, force_analyze: bool = False) -> dict:
+        outcome = self.watcher.poll_once(
+            force_analyze=force_analyze)
+        state = outcome["state"]
+        return {"enabled": outcome["enabled"],
+                "changed": outcome["changed"],
+                "analyzed": outcome["analyzed"],
+                "throttled": outcome["throttled"],
+                "app": state.app, "summary": state.summary,
+                "elements": state.elements,
+                "vision_calls": state.vision_calls,
+                "last_error": state.last_error,
+                "status": state.status_line()}
+
+    def screen_context(self) -> str:
+        return self.watcher.state.context_text()
+
+    def plan_screen_task(self, command: str,
+                         language: str) -> dict:
+        """Vision model proposes a validated action plan for
+        what's on screen NOW. Nothing executes here — Basit's
+        approval of the exact steps comes first in the HUD."""
+        from .ai.providers import ProviderUnavailable
+        from .screen.gui_actions import (ActionPlanError,
+                                         describe_steps,
+                                         parse_action_plan,
+                                         plan_prompt)
+        from .screen.vision import (capture_screen_jpeg,
+                                    image_data_uri,
+                                    sensitive_question,
+                                    vision_error_text)
+        lang = reply_language(language)
+        if sensitive_question(command):
+            return {"ok": False, "kind": "sensitive_refused",
+                    "reply": "Basit, password/OTP/bank wali cheez "
+                             "par main action nahi karunga."}
+        context = self.screen_context()
+        from .screen.guard import assess_sensitive
+        if assess_sensitive(context).sensitive:
+            return {"ok": False, "kind": "sensitive_refused",
+                    "reply": "Basit, screen sensitive lag rahi "
+                             "hai — is par automation refused "
+                             "hai, approval ke bawajood bhi."}
+        if not self._llm_ready():
+            return {"ok": False, "kind": "no_key",
+                    "reply": vision_error_text("no_key", lang)}
+        jpeg = self.watcher.last_jpeg
+        if jpeg is None:
+            try:
+                jpeg, _w, _h = capture_screen_jpeg()
+            except Exception as exc:
+                return {"ok": False, "kind": "capture_failed",
+                        "reply": f"Basit, screen capture fail: "
+                                 f"{exc}"}
+        try:
+            raw = self.provider.chat_vision(
+                plan_prompt(command, context),
+                image_data_uri(jpeg), language=lang)
+        except ProviderUnavailable as exc:
+            return {"ok": False, "kind": exc.kind,
+                    "status": exc.status, "detail": exc.detail,
+                    "reply": vision_error_text(
+                        exc.kind, lang,
+                        label=getattr(self.provider, "label", ""),
+                        status=exc.status, detail=exc.detail,
+                        vision_model=getattr(
+                            self.provider, "vision_model", ""))}
+        try:
+            plan = parse_action_plan(raw)
+        except ActionPlanError as exc:
+            return {"ok": False, "kind": "bad_plan",
+                    "reply": "Basit, vision model ka plan safe/"
+                             f"valid nahi tha, is liye kuch "
+                             f"execute nahi kiya. ({exc}) "
+                             "Dobara bolo, main phir plan "
+                             "banaunga."}
+        return {"ok": True, "kind": "plan_ready",
+                "say": plan["say"], "steps": plan["steps"],
+                "description": describe_steps(plan["steps"]),
+                "has_final_send": any(
+                    st.get("is_final_send")
+                    for st in plan["steps"])}
+
+    def execute_screen_plan(self, steps: list,
+                            approved: bool = False,
+                            send_approved: bool = False) -> dict:
+        """Execute an approved plan, then verify by re-capturing
+        the frame and reporting whether the screen changed."""
+        from .screen.watch import frame_difference, frame_thumbnail
+        from .screen.vision import capture_screen_jpeg
+        before = None
+        try:
+            jpeg, _w, _h = capture_screen_jpeg()
+            before = frame_thumbnail(jpeg)
+        except Exception:
+            pass  # verification is best-effort, execution gated
+        outcome = self.gui_executor.execute(
+            steps, approved=approved,
+            send_approved=send_approved,
+            screen_context=self.screen_context())
+        changed = None
+        if outcome.get("executed"):
+            try:
+                jpeg, _w, _h = capture_screen_jpeg()
+                if before is not None:
+                    changed = frame_difference(
+                        before, frame_thumbnail(jpeg)) >= 2.0
+                # Refresh watch state after acting.
+                if self.watcher.state.enabled:
+                    self.watcher.poll_once(force_analyze=True)
+            except Exception:
+                changed = None
+        outcome["screen_changed"] = changed
+        if changed is True:
+            outcome["message"] += (" Screen par tabdeeli "
+                                   "confirm ho gayi hai.")
+        elif changed is False and outcome.get("ok"):
+            outcome["message"] += (" Lekin screen par koi "
+                                   "tabdeeli nazar nahi aayi — "
+                                   "ho sakta hai click miss ho "
+                                   "gaya ho, check kar lo.")
+        return outcome
+
+    def stop_screen_task(self) -> dict:
+        self.gui_executor.request_stop()
+        return {"ok": True, "message": "Stop signal bhej diya."}
+
+    def _screen_vision_reply(self, text: str, language: str):
+        """v0.14: Basit's explicit "screen dekho" -> capture +
+        Groq vision analysis in his language. Returns
+        (reply, result_dict). Screenshot never touches disk."""
+        from .screen.vision import analyze_screen
+        provider = self.provider if self._llm_ready() else None
+        outcome = analyze_screen(provider, text, language)
+        if outcome["ok"]:
+            self._record_ai_test(self.ai_config,
+                                 {"ok": True, "kind": "ok"})
+            result = {"status": "completed",
+                      "summary": outcome["reply"], "steps": [],
+                      "events": [], "tool": "screen_vision",
+                      "vision_model": outcome.get("vision_model")}
+        else:
+            if outcome["kind"] in ("unauthorized", "blocked",
+                                   "rate_limited", "offline",
+                                   "model_not_found"):
+                self._record_ai_test(
+                    self.ai_config,
+                    {"ok": False, "kind": outcome["kind"],
+                     "status": outcome.get("status"),
+                     "detail": outcome.get("detail", "")})
+            result = {"status": "failed",
+                      "summary": outcome["reply"], "steps": [],
+                      "events": [], "tool": "screen_vision",
+                      "error_kind": outcome["kind"]}
+        return outcome["reply"], result
+
     def handle(self, text: str, approved: bool = False,
                explicit_confirm: bool = False,
-               conversation_id: int | None = None) -> dict:
+               conversation_id: int | None = None,
+               screen_context: str = "") -> dict:
         language = detect_language(text)
         if conversation_id is None or \
                 not self.store.conversation_exists(conversation_id):
@@ -256,7 +428,43 @@ class Rizshah:
         fast_path = intent.name != "chat" and \
             intent.confidence >= self.FAST_PATH_CONFIDENCE
 
-        if fast_path or (intent.name != "chat" and not self._llm_ready()):
+        if self.watcher.state.enabled and \
+                _is_screen_action_command(text):
+            # Context command against the watched screen, e.g.
+            # Gmail open + "Ahmed ko mail karo ke kal meeting
+            # hai" -> validated plan -> Basit's approval in HUD.
+            screen_plan = self.plan_screen_task(text, language)
+            if screen_plan["ok"]:
+                reply = ((screen_plan["say"] + "\n")
+                         if screen_plan["say"] else "") + \
+                    "Ye steps karne laga hoon — approval do to " \
+                    "shuru karunga, Send se pehle alag poochunga:" \
+                    "\n" + screen_plan["description"]
+                result_dict = {
+                    "status": "awaiting_approval",
+                    "summary": screen_plan["description"],
+                    "steps": [], "events": [],
+                    "tool": "screen_action_plan",
+                    "screen_plan": screen_plan["steps"],
+                    "has_final_send": screen_plan["has_final_send"]}
+            else:
+                reply = screen_plan["reply"]
+                result_dict = {"status": "failed",
+                               "summary": reply, "steps": [],
+                               "events": [],
+                               "tool": "screen_action_plan",
+                               "error_kind": screen_plan["kind"]}
+        elif intent.name == "explain_screen" and \
+                (self._llm_ready() or _asks_for_secrets(text)):
+            # Screen vision (v0.14) — explicit command only.
+            # With a key: real vision analysis. Secret-reading
+            # requests are refused here even without a key.
+            # No key + normal question falls through to the
+            # approval-gated OCR explain (Phase 6) below.
+            reply, result_dict = self._screen_vision_reply(
+                text, language)
+        elif fast_path or (intent.name != "chat" and
+                           not self._llm_ready()):
             # Prebuilt command: local, instant, works offline/no key.
             task_id = self.tasks.create_task(plan, description=text,
                                              language=language)
@@ -283,7 +491,11 @@ class Rizshah:
                     self._history(conversation_id),
                     system=brain_system_prompt(
                         language, self.registry,
-                        home_hint=str(self.allowed_roots[0])))
+                        home_hint=str(self.allowed_roots[0]))
+                    + (("\n\n" + (screen_context
+                                   or self.screen_context()))
+                       if (screen_context
+                           or self.screen_context()) else ""))
             except ProviderUnavailable as exc:
                 # A live 401 etc. must flip CORE status too — the
                 # panel may never keep claiming "connected".
@@ -303,7 +515,14 @@ class Rizshah:
                 self._record_ai_test(self.ai_config,
                                      {"ok": True, "kind": "ok"})
                 call = parse_tool_call(raw, self.registry)
-                if call is None:
+                if call is not None and \
+                        call["tool"] == "explain_screen":
+                    # LLM understood a screen request in novel
+                    # words: run real vision, not the OCR tool.
+                    reply, result_dict = \
+                        self._screen_vision_reply(text, language)
+                    result_dict["provider"] = self.provider.name
+                elif call is None:
                     reply = raw.strip()
                     result_dict["summary"] = reply
                 else:
@@ -389,3 +608,23 @@ class Rizshah:
 
     def close(self) -> None:
         self.store.close()
+
+
+import re as _re
+
+_SCREEN_ACTION = _re.compile(
+    r"\b(mail karo|email karo|mail karni|email karni|is par|"
+    r"is pe|ye wala|yeh wala|button dabao|click karo|"
+    r"is error ko|reply karo|compose karo|bhej do|send karo|"
+    r"is ko theek|ye theek karo|form bharo|type karo is)\b",
+    _re.I)
+
+
+def _is_screen_action_command(text: str) -> bool:
+    """Commands that refer to what's on the watched screen."""
+    return bool(_SCREEN_ACTION.search(text or ""))
+
+
+def _asks_for_secrets(text: str) -> bool:
+    from .screen.vision import sensitive_question
+    return bool(sensitive_question(text))

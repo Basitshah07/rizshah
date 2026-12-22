@@ -248,3 +248,33 @@ permission/approval gate.
   snippet (never a hardcoded number), and Settings has a
   "Copy diagnostic" line (provider/model/status/kind/masked key)
   to paste to Muse.
+
+
+## v0.14 — Screen vision, LIVE WATCH, GUI actions, Whisper voice
+
+- **Screen dekho** (voice/text ya 👁 SCREEN chip): ek screenshot
+  (memory mein, disk par save nahi) Groq free vision model
+  `qwen/qwen3.8-27b` ko jata hai, analysis Roman Urdu/English
+  mirroring ke saath chat + voice mein. Vision model Settings
+  mein editable hai (preview models retire ho jatay hain).
+- **👁 LIVE WATCH** (default OFF, sirf Basit ka toggle): har ~3s
+  local frame, sirf meaningful change par vision analysis,
+  min ~10s gap — free quota (~100 req/day) bachane ke liye.
+  **Ye true video nahi hai**; frame-by-frame samajh hai.
+  Current screen state panel mein dikhta hai aur brain ko
+  context milta hai ("is Gmail par mail karo").
+- **GUI actions**: vision model sirf validated action plan
+  propose karta hai; har step list Basit approve karta hai,
+  final Send ki **alag** approval, STOP button, max 12 steps,
+  execution ke baad frame re-capture se verification.
+  Password/banking/OTP/payment screens par automation refused.
+  Accuracy vision model par depend karti hai — coordinates
+  kabhi miss ho sakte hain, is liye approval + verification
+  lazmi rakha gaya hai. Needs `pyautogui` in the Windows build.
+- **Voice clarity**: Groq Whisper `whisper-large-v3`, language
+  Urdu pinned, command-word prompt, silence trim + volume
+  normalization, 2s silence auto-stop. "Maine suna: ..." bubble
+  dikhata hai ke asal mein kya suna. Fallback: Google STT.
+- Laptop verification pending: live vision/Whisper quality,
+  pyautogui clicks aur preview model availability Basit ke
+  laptop par hi confirm hongay.

@@ -89,6 +89,9 @@ def brain_system_prompt(language: str, registry, home_hint: str = "") -> str:
         "'Downloads', 'Documents', 'Desktop' or a folder/file name — "
         "never invent absolute paths; risk level 2-3 tools will ask "
         "Basit's approval automatically, so still propose them. "
+        "If Basit asks you to look at / analyze his screen in any "
+        "words, propose the explain_screen tool — RIZSHAH will "
+        "capture and analyze the screen with a vision model. "
         "For everything else (questions, chat, advice, coding help, "
         "explanations) reply normally in Basit's language, no JSON.\n\n"
         "Available tools:\n" + tool_schema_text(registry)

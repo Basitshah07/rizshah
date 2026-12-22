@@ -32,12 +32,18 @@ def detect_intent(text: str) -> Intent:
     if not t:
         return Intent("chat", 0.0, {}, raw)
 
-    # --- explain screen (Phase 6, before screenshot) ----------------------
-    if re.search(r"\b(what is on (my |the )?screen|explain (my |the )?"
-                 r"screen|screen par kya hai|screen pe kya hai|"
-                 r"screen explain karo|screen par kya nazar|"
-                 r"screen mein kya hai)\b", t):
-        return Intent("explain_screen", 0.93, {}, raw)
+    # --- screen vision (v0.14, before screenshot) -------------------------
+    # Basit's explicit command only: "screen dekho" etc. The full
+    # text rides along as the vision question ("screen par error
+    # kya hai, parh kar batao").
+    if re.search(r"\b(screen dekho|meri screen dekho|screen check "
+                 r"karo|screen analy[sz]e|screen parho|screen par kya|"
+                 r"screen pe kya|screen mein kya|screen par .*batao|"
+                 r"screen pe .*batao|what is on (my |the )?screen|"
+                 r"explain (my |the )?screen|look at (my |the )?"
+                 r"screen|screen explain karo|screen par kya nazar|"
+                 r"ye screen par kya hai)\b", t):
+        return Intent("explain_screen", 0.95, {"question": raw}, raw)
     if re.search(r"\b(open windows|visible windows|kaun si windows|"
                  r"windows dikhao)\b", t):
         return Intent("list_windows", 0.88, {}, raw)

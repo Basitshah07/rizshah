@@ -88,6 +88,7 @@ class CoreStateMachine:
 
 
 QUICK_CHIPS = [
+    ("👁 SCREEN", "screen dekho"),
     ("System info", "system info dikhao"),
     ("Downloads organize", "downloads organize karo"),
     ("Screenshot", "screenshot lo"),
@@ -207,8 +208,13 @@ def mode_content(mode: str, status: dict) -> str:
             f"SpeechRecognition: {mark(voice.get('speech_recognition'))}",
             f"PyAudio (microphone): {mark(voice.get('pyaudio'))}",
             f"edge-tts (voice reply): {mark(voice.get('edge_tts'))}",
-            "Sunna: Google Web Speech, ur-PK pehle, en-US fallback "
-            "(internet chahiye).",
+            "Sunna: Groq Whisper (whisper-large-v3, Urdu pinned) "
+            "— saaf Urdu recognition; key na ho/fail ho to Google "
+            "Web Speech fallback (internet chahiye).",
+            "Screen: 'screen dekho' ya 👁 SCREEN chip = ek dafa "
+            "analysis. 👁 LIVE WATCH ON = har ~3s frame, sirf "
+            "change par analyze (free quota guard) — true video "
+            "nahi hai.",
             "Bolna: Roman Urdu -> ur-PK-AsadNeural, English -> "
             "en-GB-RyanNeural.",
             f"Voice reply: {'muted' if status.get('muted') else 'on'}"
@@ -232,6 +238,10 @@ def mode_content(mode: str, status: dict) -> str:
             "• Permanent delete / arbitrary shell: NEVER automatic",
             "• Passwords/banking/OTP screens: automation refused, "
             "approval ke bawajood",
+            "• Screen sirf tumhare command/toggle par dekhta hai; "
+            "LIVE WATCH default OFF, frame disk par save nahi hota",
+            "• Screen action: pehle steps ki approval, final Send "
+            "ki alag approval, STOP button hamesha hazir",
             "• Secrets memory mein store nahi hote",
             f"Memory: {'enabled' if status.get('memory_enabled', True) else 'disabled'}"
             " (SQLite, local)",

@@ -48,6 +48,7 @@ from ..ai.config import (PROVIDERS, AIConfig, clean_api_key,
                          setup_hint_text, validate_key)
 from ..voice.live import (LiveVoiceInput, LiveVoiceOutput,
                           VoiceUnavailable, voice_dependency_status)
+from ..voice.whisper import WhisperVoiceInput
 from .chat_format import (MODES, QUICK_CHIPS, CoreState,
                           CoreStateMachine, bubble_html, mode_content,
                           typing_indicator)
@@ -384,24 +385,72 @@ class CommandWorker(QThread):
 
 
 class VoiceWorker(QThread):
-    """One push-to-talk listen, off the UI thread."""
-    heard = Signal(str)
+    """One push-to-talk listen, off the UI thread.
+    heard(text, raw_heard, provider) — raw_heard powers the
+    "Maine suna: ..." bubble (v0.14 voice clarity)."""
+    heard = Signal(str, str, str)
     failed = Signal(str)
 
-    def __init__(self, voice_input: LiveVoiceInput, parent=None):
+    def __init__(self, voice_input, parent=None):
         super().__init__(parent)
         self._voice_input = voice_input
 
     def run(self):
         try:
             transcript = self._voice_input.listen_once()
-            self.heard.emit(transcript.text)
+            self.heard.emit(transcript.text,
+                            getattr(transcript, "heard", "")
+                            or transcript.text,
+                            transcript.provider)
         except VoiceUnavailable as exc:
             self.failed.emit(str(exc))
         except Exception as exc:
             self.failed.emit(
                 f"Voice input failed ({exc.__class__.__name__}: {exc}). "
                 "Text commands still work.")
+
+
+class WatchWorker(QThread):
+    """One LIVE WATCH poll (capture+diff+maybe vision) off UI."""
+    done = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, agent, force=False, parent=None):
+        super().__init__(parent)
+        self._agent = agent
+        self._force = force
+
+    def run(self):
+        try:
+            self.done.emit(self._agent.poll_live_watch(
+                force_analyze=self._force))
+        except Exception as exc:
+            self.failed.emit(
+                f"Live watch poll fail ({exc.__class__.__name__}: "
+                f"{exc})")
+
+
+class ScreenPlanWorker(QThread):
+    """Execute an approved screen plan off the UI thread."""
+    done = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, agent, steps, send_approved=False,
+                 parent=None):
+        super().__init__(parent)
+        self._agent = agent
+        self._steps = steps
+        self._send_approved = send_approved
+
+    def run(self):
+        try:
+            self.done.emit(self._agent.execute_screen_plan(
+                self._steps, approved=True,
+                send_approved=self._send_approved))
+        except Exception as exc:
+            self.failed.emit(
+                f"Screen action fail ({exc.__class__.__name__}: "
+                f"{exc})")
 
 
 class SpeakWorker(QThread):
@@ -500,6 +549,15 @@ class SettingsDialog(QDialog):
         self.model_input = QLineEdit(current.model)
         layout.addWidget(self.model_input)
 
+        layout.addWidget(QLabel(
+            "Vision model (screen dekhne ke liye — Groq free: "
+            "qwen/qwen3.8-27b)"))
+        self.vision_model_input = QLineEdit(current.vision_model)
+        self.vision_model_input.setToolTip(
+            "Preview vision models retire ho jatay hain — screen "
+            "analyze 404 de to yahan naya naam likho")
+        layout.addWidget(self.vision_model_input)
+
         self.status_label = QLabel(self._initial_status_text())
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
@@ -538,6 +596,12 @@ class SettingsDialog(QDialog):
         defaults = {v["default_model"] for v in PROVIDERS.values()}
         if self.model_input.text().strip() in defaults | {""}:
             self.model_input.setText(PROVIDERS[key]["default_model"])
+        vision_defaults = {v["default_vision_model"]
+                           for v in PROVIDERS.values()}
+        if self.vision_model_input.text().strip() in \
+                vision_defaults | {""}:
+            self.vision_model_input.setText(
+                PROVIDERS[key]["default_vision_model"])
 
     def _initial_status_text(self) -> str:
         """Honest opening status from the last LIVE result — key
@@ -571,6 +635,9 @@ class SettingsDialog(QDialog):
             key = self.agent.ai_config.api_key  # keep saved key
         return AIConfig(provider=self.provider_box.currentData(),
                         model=self.model_input.text().strip(),
+                        vision_model=(
+                            self.vision_model_input.text()
+                            .strip()),
                         api_key=key)
 
     def _validated(self, config: AIConfig) -> bool:
@@ -693,7 +760,14 @@ class RizshahWindow(QMainWindow):
         super().__init__()
         self.agent = agent or Rizshah()
         self.sm = CoreStateMachine()
-        self.voice_input = LiveVoiceInput()
+        # v0.14: Groq Whisper primary (clear Urdu), Google
+        # fallback. Config getter = saved key works immediately.
+        self.voice_input = WhisperVoiceInput(
+            config_getter=lambda: self.agent.ai_config,
+            fallback=LiveVoiceInput())
+        self._watch_on = False
+        self._watch_busy = False
+        self._pending_plan = None
         self.voice_output = LiveVoiceOutput()
         self.muted = False
         self._busy = False
@@ -746,6 +820,11 @@ class RizshahWindow(QMainWindow):
             "ke saath.")
         if self.agent.ai_status().get("brain_state") == "no_key":
             self._add_bubble("system", setup_hint_text())
+        # LIVE WATCH poll timer — only ticks work when Basit
+        # has toggled watch ON (default OFF).
+        self._watch_timer = QTimer(self)
+        self._watch_timer.timeout.connect(self._poll_watch)
+        self._watch_timer.start(3000)
         self.command_input.setFocus()
 
     # -- layout pieces -----------------------------------------------------
@@ -778,6 +857,15 @@ class RizshahWindow(QMainWindow):
         clock_box.addWidget(self.date_label)
         header.addLayout(clock_box)
         header.addSpacing(12)
+        self.watch_button = QPushButton("👁 LIVE WATCH: OFF")
+        self.watch_button.setToolTip(
+            "ON karne par RIZSHAH screen watch karega (har ~3s "
+            "frame, sirf change par analyze — quota bachata hai). "
+            "Default OFF hai, tumhare toggle ke baghair kabhi "
+            "screen nahi dekhta.")
+        self.watch_button.clicked.connect(self._toggle_watch)
+        header.addWidget(self.watch_button)
+        header.addSpacing(8)
         self.settings_button = QPushButton("⚙ SETTINGS")
         self.settings_button.setToolTip(
             "AI brain ki free Groq key yahan lagao")
@@ -828,6 +916,12 @@ class RizshahWindow(QMainWindow):
         self.mode_info.setWordWrap(True)
         self.mode_info.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         center.addWidget(self.mode_info)
+        self.watch_label = QLabel(
+            "👁 LIVE WATCH: OFF — screen nahi dekh raha.")
+        self.watch_label.setWordWrap(True)
+        self.watch_label.setStyleSheet(
+            "color:#64748B; font-size:11px; padding-top:6px;")
+        center.addWidget(self.watch_label)
         body.addWidget(center_panel, 4)
 
         right_panel, right = self._panel("CONVERSATION")
@@ -895,6 +989,12 @@ class RizshahWindow(QMainWindow):
         self.send_button.clicked.connect(
             lambda: self._submit(self.command_input.text()))
         row.addWidget(self.send_button)
+        self.stop_button = QPushButton("■ STOP")
+        self.stop_button.setToolTip(
+            "Screen action task foran roko")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self._stop_screen_task)
+        row.addWidget(self.stop_button)
         return row
 
     # -- state / chrome ------------------------------------------------------
@@ -1129,6 +1229,30 @@ class RizshahWindow(QMainWindow):
             output.get("language") or "english"
         self._refresh_mode_info()
 
+        if status == "awaiting_approval" and \
+                result.get("screen_plan"):
+            self._set_busy(False)
+            self._set_state(CoreState.IDLE)
+            self._add_bubble("rizshah", reply)
+            answer = QMessageBox.question(
+                self, "RIZSHAH — Screen action approval",
+                "Ye steps screen par karun?\n\n"
+                + result.get("summary", "")
+                + "\n\nSend wala step hoga to us se pehle "
+                "alag approval mangunga.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer == QMessageBox.Yes:
+                self._add_bubble(
+                    "system", "Approval mil gaya — screen par "
+                    "kaam shuru. Rukna ho to STOP dabao.")
+                self._execute_plan(result["screen_plan"],
+                                   send_approved=False)
+            else:
+                self._add_bubble(
+                    "rizshah", "Theek hai Basit, approval nahi "
+                    "mila — screen par kuch nahi kiya.")
+            return
+
         if status == "awaiting_approval":
             self._set_busy(False)
             self._set_state(CoreState.IDLE)
@@ -1171,15 +1295,22 @@ class RizshahWindow(QMainWindow):
         self._set_state(CoreState.LISTENING)
         self._add_bubble(
             "system",
-            "Sun raha hoon… ab bolo (Roman Urdu ya English).")
+            "Bolain Basit, sun raha hoon… (Roman Urdu ya "
+            "English; 2 second khamoshi par khud ruk jaunga)")
         worker = VoiceWorker(self.voice_input, parent=self)
         worker.heard.connect(self._on_heard)
         worker.failed.connect(self._on_voice_failed)
         self._track(worker)
 
-    def _on_heard(self, text: str):
+    def _on_heard(self, text: str, heard: str = "",
+                  provider: str = ""):
         self._set_busy(False)
         self._set_state(CoreState.IDLE)
+        if heard:
+            self._add_bubble(
+                "system",
+                f"Maine suna: \"{heard}\""
+                + (f"  ({provider})" if provider else ""))
         self._submit(text)
 
     def _on_voice_failed(self, message: str):
@@ -1187,6 +1318,113 @@ class RizshahWindow(QMainWindow):
         self._set_state(CoreState.ERROR)
         self._add_bubble("system", message)
         QTimer.singleShot(2600, lambda: self._set_state(CoreState.IDLE))
+
+    # -- LIVE WATCH + screen actions (v0.14) -------------------------
+    def _toggle_watch(self):
+        self._watch_on = not self._watch_on
+        outcome = self.agent.set_live_watch(self._watch_on)
+        self.watch_button.setText(
+            "👁 LIVE WATCH: ON" if self._watch_on
+            else "👁 LIVE WATCH: OFF")
+        self.watch_button.setStyleSheet(
+            "background:rgba(6,78,59,160); color:#6EE7B7; "
+            "border:1px solid #059669; font-weight:800;"
+            if self._watch_on else "")
+        self.watch_label.setText(outcome["status"])
+        self.watch_label.setStyleSheet(
+            "color:#6EE7B7; font-size:11px; padding-top:6px;"
+            if self._watch_on else
+            "color:#64748B; font-size:11px; padding-top:6px;")
+        self._add_bubble(
+            "system",
+            "👁 LIVE WATCH ON — ab main screen dekh raha hoon. "
+            "Har ~3 second frame check hoga, sirf tabdeeli par "
+            "analyze karunga taake free quota bache. Ab bolo "
+            "maslan: 'is Gmail par Ahmed ko mail karo ke kal "
+            "meeting hai'."
+            if self._watch_on else
+            "👁 LIVE WATCH OFF — ab screen nahi dekh raha. "
+            "Frame bhi bhool gaya hoon.")
+        if self._watch_on:
+            self._poll_watch(force=True)
+
+    def _poll_watch(self, force: bool = False):
+        if not self._watch_on or self._watch_busy:
+            return
+        self._watch_busy = True
+        worker = WatchWorker(self.agent, force=force, parent=self)
+        worker.done.connect(self._on_watch_poll)
+        worker.failed.connect(self._on_watch_failed)
+        self._track(worker)
+
+    def _on_watch_poll(self, outcome: dict):
+        self._watch_busy = False
+        if not self._watch_on:
+            return
+        text = outcome.get("status", "")
+        if outcome.get("last_error"):
+            text += "\n⚠ " + outcome["last_error"]
+        self.watch_label.setText(text)
+
+    def _on_watch_failed(self, message: str):
+        self._watch_busy = False
+        self.watch_label.setText("👁 LIVE WATCH: " + message)
+
+    def _execute_plan(self, steps, send_approved: bool):
+        self._pending_plan = steps
+        self._set_busy(True)
+        self.stop_button.setEnabled(True)
+        self._set_state(CoreState.THINKING)
+        worker = ScreenPlanWorker(
+            self.agent, steps, send_approved=send_approved,
+            parent=self)
+        worker.done.connect(self._on_plan_done)
+        worker.failed.connect(self._on_plan_failed)
+        self._track(worker)
+
+    def _on_plan_done(self, outcome: dict):
+        self.stop_button.setEnabled(False)
+        if outcome.get("kind") == "send_approval_needed":
+            self._set_busy(False)
+            self._set_state(CoreState.IDLE)
+            self._add_bubble("rizshah", outcome.get("message", ""))
+            answer = QMessageBox.question(
+                self, "RIZSHAH — FINAL SEND approval",
+                "Sab tayyar hai. Ab FINAL Send dabaa dun?\n\n"
+                "Ye alag approval hai — No kaha to kuch nahi "
+                "bheja jayega.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer == QMessageBox.Yes:
+                remaining = (self._pending_plan or [])[
+                    outcome.get("executed", 0):]
+                self._add_bubble(
+                    "system", "Send approval mil gaya — bhej "
+                    "raha hoon.")
+                self._execute_plan(remaining, send_approved=True)
+            else:
+                self._add_bubble(
+                    "rizshah", "Theek hai, Send nahi dabaya — "
+                    "mail draft ki surat mein screen par hai, "
+                    "bheja nahi gaya.")
+            return
+        self._set_busy(False)
+        self._set_state(CoreState.IDLE if outcome.get("ok")
+                        else CoreState.ERROR)
+        self._add_bubble("rizshah", outcome.get("message", ""))
+        if self._watch_on:
+            self._poll_watch(force=True)
+        self._speak(outcome.get("message", ""), "roman_urdu")
+
+    def _on_plan_failed(self, message: str):
+        self.stop_button.setEnabled(False)
+        self._set_busy(False)
+        self._set_state(CoreState.ERROR)
+        self._add_bubble("system", message)
+
+    def _stop_screen_task(self):
+        self.agent.stop_screen_task()
+        self._add_bubble("system", "STOP — screen action rok "
+                         "diya gaya hai.")
 
     def _speak(self, text: str, language: str):
         if self.muted or not (text or "").strip():

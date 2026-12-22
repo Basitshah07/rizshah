@@ -58,6 +58,12 @@ a = Analysis(
         "rizshah.automation.scheduler",
         "rizshah.research.web",
         "rizshah.documents.extract",
+        # v0.14 screen vision + live watch + GUI actions + Whisper
+        "rizshah.screen.vision",
+        "rizshah.screen.watch",
+        "rizshah.screen.gui_actions",
+        "rizshah.voice.whisper",
+        "pyautogui",
     ],
     hookspath=[],
     runtime_hooks=[],

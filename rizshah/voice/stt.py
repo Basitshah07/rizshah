@@ -25,12 +25,14 @@ class Transcript:
     reply_language: str      # urdu_script -> roman_urdu (mandatory rule)
     provider: str
     confidence: float | None = None
+    heard: str = ""  # raw transcript as heard (HUD "Maine suna:")
 
     def to_dict(self) -> dict:
         return {"text": self.text, "language": self.language,
                 "reply_language": self.reply_language,
                 "provider": self.provider,
-                "confidence": self.confidence}
+                "confidence": self.confidence,
+                "heard": self.heard}
 
 
 def normalize_transcript(text: str, provider: str = "unknown",

@@ -41,7 +41,7 @@ class ProviderUnavailable(RuntimeError):
 # commonly blocked by Cloudflare in front of api.groq.com (403,
 # error 1010) even with a perfectly valid key. Identify honestly
 # as RIZSHAH instead.
-USER_AGENT = ("RIZSHAH/0.13.2 (Windows; "
+USER_AGENT = ("RIZSHAH/0.14.0 (Windows; "
               "+https://github.com/Basitshah07/rizshah)")
 
 
@@ -109,6 +109,47 @@ def _default_http_post(url: str, payload: dict, headers: dict,
         except Exception:
             body = ""
         raise LLMHTTPError(exc.code, body) from exc
+
+
+def build_multipart(fields: dict, file_field: str, filename: str,
+                    file_bytes: bytes,
+                    file_content_type: str = "audio/wav",
+                    boundary: str = "----RIZSHAHBoundary7MA4YWxk"):
+    """Pure multipart/form-data builder (stdlib only, unit-tested).
+    Returns (body_bytes, content_type_header)."""
+    chunks = []
+    for name, value in fields.items():
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; "
+            f'name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8"))
+    chunks.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; "
+        f'name="{file_field}"; filename="{filename}"\r\n'
+        f"Content-Type: {file_content_type}\r\n\r\n".encode("utf-8"))
+    chunks.append(file_bytes)
+    chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _default_http_post_multipart(url: str, body: bytes,
+                                 content_type: str, headers: dict,
+                                 timeout: float = 60.0) -> dict:
+    request = urllib.request.Request(
+        url, data=body,
+        headers={"Content-Type": content_type,
+                 "User-Agent": USER_AGENT,
+                 "Accept": "application/json", **headers},
+        method="POST")
+    try:
+        with urllib.request.urlopen(request,
+                                    timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            err_body = exc.read().decode("utf-8", "replace")
+        except Exception:
+            err_body = ""
+        raise LLMHTTPError(exc.code, err_body) from exc
 
 
 class OfflineRuleProvider:
@@ -194,7 +235,9 @@ class OpenAICompatibleProvider:
     def __init__(self, model: str = "gpt-4o-mini",
                  base_url: str = "https://api.openai.com/v1",
                  api_key: str | None = None, http_post=None,
-                 name: str | None = None, label: str | None = None):
+                 name: str | None = None, label: str | None = None,
+                 vision_model: str | None = None,
+                 http_post_multipart=None):
         if name:
             self.name = name
         if label:
@@ -206,56 +249,62 @@ class OpenAICompatibleProvider:
             os.environ.get("RIZSHAH_AI_API_KEY") or \
             os.environ.get("OPENAI_API_KEY")
         self._http_post = http_post or _default_http_post
+        self.vision_model = vision_model or model
+        self._http_post_multipart = (http_post_multipart
+                                     or _default_http_post_multipart)
 
     @property
     def configured(self) -> bool:
         return bool(self._api_key)
 
-    def _complete(self, messages: list[dict]) -> str:
+    def _map_error(self, exc: Exception) -> ProviderUnavailable:
+        """HTTP/network failure -> exact kind. 401 = key rejected,
+        403 = blocked (Cloudflare/region), 404 = model missing/
+        retired (vision preview models retire — Settings field)."""
+        if isinstance(exc, LLMHTTPError):
+            kind = {401: "unauthorized", 403: "blocked",
+                    404: "model_not_found",
+                    429: "rate_limited"}.get(exc.status,
+                                             "provider_error")
+            return ProviderUnavailable(
+                f"{self.label} HTTP {exc.status}.", kind=kind,
+                status=exc.status,
+                detail=sanitize_error_body(exc.body, self._api_key))
+        if isinstance(exc, (urllib.error.URLError, TimeoutError,
+                            OSError)):
+            return ProviderUnavailable(
+                f"Cannot reach {self.label} ({exc}).",
+                kind="offline")
+        text = str(exc)
+        for code, kind in ((401, "unauthorized"), (403, "blocked"),
+                           (404, "model_not_found"),
+                           (429, "rate_limited")):
+            if str(code) in text:
+                return ProviderUnavailable(
+                    text, kind=kind, status=code,
+                    detail=sanitize_error_body(text, self._api_key))
+        return ProviderUnavailable(
+            f"{self.label} request failed ({exc}).",
+            kind="provider_error")
+
+    def _complete(self, messages: list[dict],
+                  model: str | None = None) -> str:
         """One chat-completions call; raises ProviderUnavailable with
         an exact kind. The key is only ever in the Authorization
         header — never in messages, logs or error text."""
         if not self.configured:
             raise ProviderUnavailable("No AI API key configured.",
                                       kind="no_key")
-        payload = {"model": self.model, "messages": messages}
+        payload = {"model": model or self.model,
+                   "messages": messages}
         try:
             data = self._http_post(
                 f"{self.base_url}/chat/completions", payload,
                 {"Authorization": f"Bearer {self._api_key}"})
-        except LLMHTTPError as exc:
-            # 401 = key genuinely rejected. 403 = request blocked
-            # (Cloudflare/region) — the key may be perfectly fine;
-            # never report it as a bad key (v0.13.2).
-            kind = {401: "unauthorized", 403: "blocked",
-                    429: "rate_limited"}.get(exc.status,
-                                             "provider_error")
-            detail = sanitize_error_body(exc.body, self._api_key)
-            raise ProviderUnavailable(
-                f"{self.label} HTTP {exc.status}.", kind=kind,
-                status=exc.status, detail=detail) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise ProviderUnavailable(
-                f"Cannot reach {self.label} ({exc}).",
-                kind="offline") from exc
         except ProviderUnavailable:
             raise
         except Exception as exc:
-            # Mocked transports / unexpected failures: if the message
-            # carries an HTTP status, map it; else provider_error.
-            text = str(exc)
-            for code, kind in ((401, "unauthorized"),
-                               (403, "blocked"),
-                               (429, "rate_limited")):
-                if str(code) in text:
-                    raise ProviderUnavailable(
-                        text, kind=kind, status=code,
-                        detail=sanitize_error_body(text,
-                                                   self._api_key)
-                    ) from exc
-            raise ProviderUnavailable(
-                f"{self.label} request failed ({exc}).",
-                kind="provider_error") from exc
+            raise self._map_error(exc) from exc
         try:
             text = data["choices"][0]["message"]["content"].strip()
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -282,6 +331,70 @@ class OpenAICompatibleProvider:
         (language rule + tool schema). Returns raw model text."""
         return self._complete(
             [{"role": "system", "content": system}] + list(messages))
+
+    def chat_vision(self, question: str, image_data_uri: str,
+                    language: str | None = None) -> str:
+        """Screen analysis (v0.14): one screenshot (base64 data URI)
+        + Basit's question to the vision model. Same OpenAI-style
+        image_url content block for Groq and Grok. Language rule:
+        Roman Urdu in -> Roman Urdu analysis out."""
+        lang = reply_language(language or detect_language(question))
+        messages = [
+            {"role": "system", "content": system_prompt(lang) + (
+                " You are looking at a screenshot of Basit's laptop "
+                "screen which he explicitly asked you to analyze. "
+                "Describe what is actually visible: open apps, "
+                "windows, text, errors, buttons. Never invent "
+                "details you cannot see. Never read out passwords, "
+                "OTPs, card numbers or banking details even if "
+                "visible — warn him instead.")},
+            {"role": "user", "content": [
+                {"type": "text", "text": question},
+                {"type": "image_url",
+                 "image_url": {"url": image_data_uri}},
+            ]},
+        ]
+        return self._complete(messages, model=self.vision_model)
+
+    # Whisper prompt: spelling guide so command words come back
+    # right. Language is PINNED to Urdu ('ur') — auto-detect
+    # mislabels Urdu speech as Hindi/Devanagari.
+    WHISPER_PROMPT = (
+        "RIZSHAH, Chrome kholo, system info dikhao, downloads "
+        "organize karo, screen dekho, reminder lagao, screenshot "
+        "lo, folder banao, file dhoondo, band karo, shukriya, "
+        "Assalamualaikum Basit")
+    WHISPER_MODEL = "whisper-large-v3"
+
+    def transcribe_audio(self, wav_bytes: bytes,
+                         filename: str = "rizshah-voice.wav") -> str:
+        """Groq Whisper STT (v0.14): far clearer Urdu recognition
+        than Google Web Speech. Returns raw transcript text
+        (Urdu script expected; caller transliterates)."""
+        if not self.configured:
+            raise ProviderUnavailable("No AI API key configured.",
+                                      kind="no_key")
+        fields = {"model": self.WHISPER_MODEL, "language": "ur",
+                  "prompt": self.WHISPER_PROMPT,
+                  "temperature": "0", "response_format": "json"}
+        body, content_type = build_multipart(
+            fields, "file", filename, wav_bytes)
+        try:
+            data = self._http_post_multipart(
+                f"{self.base_url}/audio/transcriptions", body,
+                content_type,
+                {"Authorization": f"Bearer {self._api_key}"})
+        except ProviderUnavailable:
+            raise
+        except Exception as exc:
+            raise self._map_error(exc) from exc
+        text = (data.get("text") or "").strip() \
+            if isinstance(data, dict) else ""
+        if not text:
+            raise ProviderUnavailable(
+                f"{self.label} Whisper returned an empty transcript.",
+                kind="bad_response")
+        return text
 
     def test_connection(self) -> dict:
         """Honest connectivity check for the Settings dialog."""
@@ -319,7 +432,8 @@ def provider_from_env(http_post=None):
     return OfflineRuleProvider()
 
 
-def provider_from_config(config=None, http_post=None):
+def provider_from_config(config=None, http_post=None,
+                         http_post_multipart=None):
     """Config file (Basit's laptop) wins; Groq free is the default
     provider there. No key -> honest offline provider."""
     from .config import PROVIDERS, load_config
@@ -329,7 +443,9 @@ def provider_from_config(config=None, http_post=None):
             model=config.model, base_url=config.base_url,
             api_key=config.api_key, http_post=http_post,
             name=config.provider,
-            label=PROVIDERS[config.provider]["label"])
+            label=PROVIDERS[config.provider]["label"],
+            vision_model=getattr(config, "vision_model", None),
+            http_post_multipart=http_post_multipart)
     return OfflineRuleProvider()
 
 

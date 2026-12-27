@@ -15,9 +15,15 @@ and remembers approved information.
 > HUD screenshot coming soon — the Jarvis-style interface runs on Basit's
 > Windows laptop; a real capture will be added here. No mockups.
 
-**Status (2026-12-22): Phases 1-11 built and tested (185 unittest, 1 skipped:
-Pillow present on build server so its unavailable-path test skips). v0.11.0 (packaging prep; .exe not built yet).**
-This is not yet the installable Windows app. See `docs/ROADMAP.md`.
+**Status (2026-12-28): v0.14.2, 325 unittest (1 skipped).** Windows
+builds are produced by GitHub Actions (PyInstaller, unsigned —
+SmartScreen warning expected). Live Groq brain, screen vision,
+Whisper voice, always-listening/barge-in and GUI clicks are built
+but still **laptop-unverified** until Basit's own test. Wake word
+("Riz" / "Rizshah") + tray + autostart are the top-priority next
+work — see `docs/IDEAL_ASSISTANT_GAPS.md`. Note honestly: if the
+app is fully closed with no tray process, it cannot hear a wake
+word.
 
 **Language rule (mandatory):** Roman Urdu in -> Roman Urdu reply AND
 Roman Urdu voice payload out (`ur-PK-AsadNeural`). English in -> English
@@ -315,3 +321,21 @@ permission/approval gate.
   nahi jati, double-execute bhi nahi hoti.
 - Laptop verification pending: asal Urdu tone, VAD/barge-in
   Basit ke mic/speakers par hi confirm hongay.
+
+### v0.14.2 — secret shield (2026-12-28)
+
+- A key/password pasted into chat is intercepted before it can
+  reach the LLM, a tool, or stored history, with a plain warning
+  in Basit's language: keys belong in SETTINGS, never in chat.
+  It stayed on the laptop, so no rotation panic.
+- Secret detection now covers Groq `gsk_`, xAI `xai-`,
+  `github_pat_`, Google `AIza`, JWT and Bearer tokens, plus
+  Roman Urdu phrasing ("mera password ye hai ..."). Mere mentions
+  ("password manager kholo", "mera password change karna hai")
+  stay normal commands.
+- Redaction on every storage path: messages, conversation titles,
+  task descriptions/steps, reminders, audit log, export; history
+  is also redacted on read for older databases.
+- `docs/IDEAL_ASSISTANT_GAPS.md`: benchmark checklist; wake word
+  ("Riz"/"Rizshah") + system tray + Windows autostart is the
+  top-priority next work, with the honest limit stated there.

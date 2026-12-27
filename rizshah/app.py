@@ -21,7 +21,8 @@ from .core.permissions import PermissionEngine
 from .core.planner import Plan, Step, build_plan
 from .core.tasks import TaskEngine
 from .memory.intelligence import MemoryIntelligence
-from .memory.store import MemoryStore
+from .memory.store import MemoryStore, contains_secret, \
+    redact_secrets
 from .tools.local import build_registry
 from .voice.tts import NullTTS, make_voice_reply
 
@@ -433,6 +434,44 @@ class Rizshah:
         plan = build_plan(intent, self.allowed_roots[0])
         task_id = None
         reply = None
+        if contains_secret(text):
+            # v0.14.2 secret shield: a pasted key/password never
+            # reaches the LLM, a tool, or stored history (the store
+            # redacts on write). It stayed on this laptop, so no
+            # rotation panic — just use SETTINGS for keys.
+            if reply_language(language) == "roman_urdu":
+                reply = ("Basit, rukho — tum ne chat mein key ya "
+                         "password bhej diya hai. Maine ye na save "
+                         "kiya hai, na kahin bheja hai, ye isi laptop "
+                         "par raha. Key hamesha SETTINGS mein lagao, "
+                         "chat mein kabhi nahi.")
+            else:
+                reply = ("Basit, stop — you pasted a key or password "
+                         "in chat. I did not save it or send it "
+                         "anywhere; it stayed on this laptop. Always "
+                         "put keys in SETTINGS, never in chat.")
+            result_dict = {"status": "secret_refused",
+                           "summary": reply, "steps": [],
+                           "events": [], "tool": "secret_shield"}
+            voice = make_voice_reply(reply, language)
+            if self.store.memory_enabled():
+                self.store.add_message(conversation_id, "assistant",
+                                       reply,
+                                       reply_language(language))
+            return {
+                "input": redact_secrets(text),
+                "language": language,
+                "reply_language": reply_language(language),
+                "reply": reply,
+                "voice": voice.to_dict(),
+                "conversation_id": conversation_id,
+                "task_id": None,
+                "intent": "secret_refused",
+                "confidence": 1.0,
+                "entities": {},
+                "plan": [],
+                "result": result_dict,
+            }
         fast_path = intent.name != "chat" and \
             intent.confidence >= self.FAST_PATH_CONFIDENCE
 
@@ -570,7 +609,7 @@ class Rizshah:
             self.store.add_message(conversation_id, "assistant", reply,
                                    reply_language(language))
         return {
-            "input": text,
+            "input": redact_secrets(text),
             "language": language,
             "reply_language": reply_language(language),
             "reply": reply,

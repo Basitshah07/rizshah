@@ -20,24 +20,59 @@ class MemoryDisabledError(RuntimeError):
     pass
 
 
-_SECRET_PATTERNS = [
-    re.compile(r"\b(password|passwd|pwd|api[\s_-]?key|secret|token|"
-               r"private[\s_-]?key|otp|pin code)\b\s*(is|:|=)", re.I),
-    re.compile(r"\bsk-[A-Za-z0-9]{16,}\b"),
-    re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
+# Strong secret-shaped tokens. gsk_ is Basit's own Groq key format —
+# it MUST be covered everywhere (v0.14.2: it was missing here while
+# providers.py already sanitized it, so a key pasted into chat would
+# have persisted in conversation history/title and been sent to the
+# LLM as context).
+_TOKEN_PATTERNS = [
+    re.compile(r"\bgsk_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bxai-[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{16,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bAIza[A-Za-z0-9_\-]{20,}\b"),
     re.compile(r"\bAKIA[A-Z0-9]{16}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}"
+               r"\.[A-Za-z0-9_\-]{10,}\b"),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{8,}", re.I),
     re.compile(r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----"),
 ]
 
-
-_REDACT_PATTERNS = [
-    re.compile(r"\b(password|passwd|pwd|api[\s_-]?key|secret|token|"
-               r"otp)\b\s*(is|:|=)\s*\S+", re.I),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{8,}", re.I),
-    re.compile(r"\bsk-[A-Za-z0-9]{16,}\b"),
-    re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bAKIA[A-Z0-9]{16}\b"),
+# Labelled secrets in English AND Roman Urdu phrasing:
+# "password is X", "mera password ye hai X", "api key ye wali hai: X",
+# "mera password X hai". A value is required, and common non-secret
+# follow-ups are excluded so "password manager kholo", "mera password
+# change karna hai" and "mera password kya hai" stay normal commands.
+_NOT_A_VALUE = (r"(?!change\b|reset\b|bhool\b|forgot\b|kya\b|manager\b|"
+                r"hai\b|is\b|kahan\b|kaise\b|chahiye\b|lagao\b|"
+                r"set\b|wala\b|wali\b|ye\b|yeh\b)")
+_LABEL = (r"(?:password|passwd|pwd|api[\s_-]?key|secret|token|"
+          r"private[\s_-]?key|otp|pin code)")
+_LABELLED_PATTERNS = [
+    # "password hai X" / "api key ye wali hai: X" (value 4+ chars)
+    re.compile(r"\b" + _LABEL +
+               r"\b\s*(?:ye|yeh)?\s*(?:wali|wala)?\s*(?:hai|is)\s*[:=]?\s*"
+               + _NOT_A_VALUE + r"\S{4,}", re.I),
+    # "token = xyz" / "password: abc" (explicit separator, any value)
+    re.compile(r"\b" + _LABEL + r"\b\s*[:=]\s*" + _NOT_A_VALUE +
+               r"\S+", re.I),
+    # "mera password X hai"
+    re.compile(r"\b" + _LABEL + r"\b\s+" + _NOT_A_VALUE +
+               r"\S{4,}\s+(?:hai|hy)\b", re.I),
 ]
+
+_SECRET_PATTERNS = _LABELLED_PATTERNS + _TOKEN_PATTERNS
+_REDACT_PATTERNS = _LABELLED_PATTERNS + _TOKEN_PATTERNS
+
+
+def contains_secret(text) -> bool:
+    """True if text carries a secret-shaped token or a labelled
+    secret value. Mere mention of the word password/key is not a
+    secret ("password manager kholo" returns False)."""
+    if not isinstance(text, str) or not text:
+        return False
+    return any(p.search(text) for p in _SECRET_PATTERNS)
 
 
 def redact_secrets(text):
@@ -242,7 +277,7 @@ class MemoryStore:
             raise ValueError("Reminder text is empty.")
         cur = self._conn.execute(
             "INSERT INTO reminders (text, due_at, created_at)"
-            " VALUES (?, ?, ?)", (text, due_at, _now()))
+            " VALUES (?, ?, ?)", (redact_secrets(text), due_at, _now()))
         self._conn.commit()
         return int(cur.lastrowid)
 
@@ -261,7 +296,7 @@ class MemoryStore:
         cur = self._conn.execute(
             "INSERT INTO conversations (title, language, created_at,"
             " updated_at) VALUES (?, ?, ?, ?)",
-            (title[:120], language, _now(), _now()))
+            (redact_secrets(title or "")[:120], language, _now(), _now()))
         self._conn.commit()
         return int(cur.lastrowid)
 
@@ -295,7 +330,12 @@ class MemoryStore:
             "SELECT * FROM messages WHERE conversation_id = ?"
             " ORDER BY id DESC LIMIT ?",
             (int(conversation_id), int(limit))).fetchall()
-        return [dict(r) for r in reversed(rows)]
+        out = []
+        for r in reversed(rows):
+            d = dict(r)
+            d["content"] = redact_secrets(d.get("content", ""))
+            out.append(d)
+        return out
 
     @_locked
     def list_conversations(self, limit: int = 20) -> list[dict]:
@@ -311,7 +351,7 @@ class MemoryStore:
         cur = self._conn.execute(
             "INSERT INTO tasks (description, intent, language, status,"
             " created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?)",
-            (description, intent, language, _now(), _now()))
+            (redact_secrets(description or ""), intent, language, _now(), _now()))
         self._conn.commit()
         return int(cur.lastrowid)
 
@@ -334,7 +374,7 @@ class MemoryStore:
             (status if status is not None else task["status"],
              current_step if current_step is not None
              else task["current_step"],
-             summary if summary is not None else task["summary"],
+             redact_secrets(summary) if summary is not None else task["summary"],
              _now(), int(task_id)))
         self._conn.commit()
 
@@ -352,7 +392,7 @@ class MemoryStore:
         cur = self._conn.execute(
             "INSERT INTO task_steps (task_id, idx, tool, args_json,"
             " description, operation_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (int(task_id), int(idx), tool, json.dumps(args), description,
+            (int(task_id), int(idx), tool, json.dumps(_redact_deep(args)), redact_secrets(description or ""),
              operation_id))
         self._conn.commit()
         return int(cur.lastrowid)

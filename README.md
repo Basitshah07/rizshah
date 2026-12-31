@@ -15,15 +15,27 @@ and remembers approved information.
 > HUD screenshot coming soon — the Jarvis-style interface runs on Basit's
 > Windows laptop; a real capture will be added here. No mockups.
 
-**Status (2026-12-28): v0.14.2, 325 unittest (1 skipped).** Windows
-builds are produced by GitHub Actions (PyInstaller, unsigned —
-SmartScreen warning expected). Live Groq brain, screen vision,
-Whisper voice, always-listening/barge-in and GUI clicks are built
-but still **laptop-unverified** until Basit's own test. Wake word
-("Riz" / "Rizshah") + tray + autostart are the top-priority next
-work — see `docs/IDEAL_ASSISTANT_GAPS.md`. Note honestly: if the
-app is fully closed with no tray process, it cannot hear a wake
-word.
+**Status (2026-12-31): v0.14.6, 384 unittest (1 skipped).** This
+repo is public and pushed; Windows builds are produced by GitHub
+Actions on every push (PyInstaller one-folder build, unsigned —
+SmartScreen "More info -> Run anyway" expected). Basit has run
+builds up to v0.14.1 on his laptop (HUD renders, Groq brain
+connects, voice/screen feedback given); v0.14.2-v0.14.6 changes
+(secret shield, wake word, tray + autostart, wake routing,
+single-instance lock, scheduler tick) are test-verified here but
+**laptop-unverified** until his post-papers install. Wake-word
+matching ("Riz" / "Rizshah") + activation gate landed in v0.14.3;
+system-tray background mode + Windows autostart (default OFF,
+Settings toggle) landed in v0.14.4; v0.14.5 wired the wake gate
+into the tray listener (hidden in tray, only "Riz"/"Rizshah"
+wakes RIZSHAH; HUD open stays always-listening); v0.14.6 added a
+single-instance lock and a 60s scheduler tick so due
+reminders/automations fire while RIZSHAH is open (Level 2+
+actions still queue for approval, never auto-run). Wake
+detection is still transcript-based via Groq Whisper;
+local/offline detection is the next piece — see
+`docs/IDEAL_ASSISTANT_GAPS.md`. Note honestly: if the app is
+fully closed with no tray process, it cannot hear a wake word.
 
 **Language rule (mandatory):** Roman Urdu in -> Roman Urdu reply AND
 Roman Urdu voice payload out (`ur-PK-AsadNeural`). English in -> English
@@ -132,30 +144,34 @@ out (`en-GB-RyanNeural`). Never Devanagari.
   (`packaging/RIZSHAH.spec`, windowed, icon), generated app icon
   (`assets/rizshah.ico/.png`), Windows build scripts
   (`packaging/build_windows.bat/.ps1` — venv, tests, then build),
-  GitHub Actions Windows workflow (file only, nothing pushed),
-  first-run setup logic (approved folders, language, voice checklist)
-  and bilingual `docs/INSTALLATION_GUIDE.md` + `docs/USER_GUIDE.md`.
-  Source ZIP for laptop testing is labelled source, NOT an installer.
+  GitHub Actions Windows workflow (live in this repo; builds the
+  .exe on a Windows runner on every push and uploads it as the
+  `RIZSHAH-windows` artifact), first-run setup logic (approved
+  folders, language, voice checklist) and bilingual
+  `docs/INSTALLATION_GUIDE.md` + `docs/USER_GUIDE.md`.
 
 ## What does NOT work yet (honest list)
 
-- **Windows installer (.exe):** NOT built yet. Packaging prep is done
-  (Phase 11); the real build needs Windows — Basit's laptop build
-  script or an approved GitHub Actions run — plus a clean-machine
-  test before it can be called ready-to-install.
-- **HUD GUI verification:** code is syntax-checked only. This build server is
-  Linux without PySide6/display, so the window has not been visually verified.
-  First check happens on Basit's laptop.
-- **LLM chat quality:** offline provider is honestly limited; Ollama /
-  OpenAI-compatible providers are code + mocked tests only until a real
-  model/key is connected on Basit's side.
-- **Voice audio:** Phase 5 loop is mock-tested end to end; no real
-  microphone/speaker audio has been recorded, synthesized, played or
-  heard on the build server. faster-whisper/sounddevice/edge-tts are
-  optional laptop installs; real mic + voice check happens there.
-- **Screen intelligence:** Phase 6 logic is mock-tested; real OCR
-  (Tesseract binary), Win32 window listing and pyautogui clicks are
-  unverified until Basit's Windows laptop.
+- **Windows build:** the .exe IS built by GitHub Actions
+  (one-folder PyInstaller build, unsigned). It is not a signed
+  one-click installer, and a clean-machine install test is still
+  pending; keep the extracted folder together and run
+  `RIZSHAH.exe` inside it.
+- **HUD GUI verification:** Basit has seen the HUD render on his
+  laptop (v0.12+). Newer surfaces (tray menu, wake states,
+  single-instance message, scheduler bubbles) are code +
+  mocked tests only until his next laptop install.
+- **LLM chat quality:** Groq free is the live default with
+  Basit's own key (connected on his laptop); reply quality in
+  Roman Urdu is his to judge. Offline provider is honestly
+  limited; Ollama is code + mocked tests only.
+- **Voice audio:** always-listening VAD + Groq Whisper + edge-tts
+  are built and mock-tested; real mic accuracy, barge-in and
+  wake-word accuracy on Basit's laptop/room are unverified.
+- **Screen intelligence:** LIVE WATCH + vision + approval-gated
+  GUI clicks are built and mock-tested; click accuracy, real OCR
+  (Tesseract binary) and Win32 window listing are unverified
+  until Basit's Windows laptop.
 - **FastAPI server mode:** code included, but FastAPI is not installed on the
   build server, so that mode is unverified. The stdlib dev server is tested.
 - **Safe close:** still honestly refuses (unsaved-work checks pending).
@@ -339,3 +355,87 @@ permission/approval gate.
 - `docs/IDEAL_ASSISTANT_GAPS.md`: benchmark checklist; wake word
   ("Riz"/"Rizshah") + system tray + Windows autostart is the
   top-priority next work, with the honest limit stated there.
+
+### v0.14.3 — wake word matcher + activation gate (2026-12-28)
+
+- "Riz" / "Rizshah" wake words: whole-token matching at the start
+  of an utterance (greetings like "Oye Riz" / "Hey Riz" allowed,
+  Urdu-script forms too). "Riz, Chrome kholo" runs the command
+  after the wake word; "Riz" alone answers "Ji Basit, sun raha
+  hoon" locally — no LLM, no quota. False positives guarded:
+  "rizq", "Rizwan" and mid-sentence name mentions never wake it.
+- Activation gate state machine (disabled / sleeping / awake /
+  paused): while sleeping only the wake word is acted on and
+  everything else is ignored, never processed; awake expires
+  after 30s idle or on "so jao"; pause is a full privacy mute.
+- Honest status: this is tested transcript logic (17 new tests).
+  At v0.14.3 local/offline wake detection, tray mode and
+  autostart were not built yet (tray + autostart landed in
+  v0.14.4, wake routing in v0.14.5; local/offline detection is
+  still pending). Wake accuracy on a real mic is
+  laptop-unverified. If the app is fully closed with no tray
+  process, it cannot hear anything.
+
+### v0.14.4 — system tray + Windows autostart (2026-12-29)
+
+- System-tray background mode: closing the HUD hides it to the
+  tray and RIZSHAH keeps listening (one-time tray notice says
+  so); tray menu has Open, Pause/Resume listening, and Quit —
+  Quit is the one true exit. If no tray exists on the system,
+  closing really closes; no hidden stranded process.
+- Windows autostart (HKCU Run key, current user, no admin):
+  OFF by default, turned on only by Basit's Settings toggle.
+  It launches RIZSHAH with `--tray` at login (resident +
+  listening, HUD hidden). Success is claimed only after the
+  registry reads back the wanted state; a stale entry from an
+  old folder is reported as stale, not as working.
+- Settings gained both toggles with the honest limit in plain
+  Roman Urdu: fully closed with no tray process = cannot hear
+  anything. 14 new tests (fake registry; no real registry
+  touched). Tray rendering, real registry write and wake
+  accuracy on a real mic remain laptop-unverified.
+
+### v0.14.5 — wake gate wired into tray listener (2026-12-30)
+
+- Hidden in tray (close-to-tray or autostart `--tray`), RIZSHAH
+  now sleeps: only "Riz"/"Rizshah" wakes it — HUD shows, a
+  command after the wake word ("Riz, Chrome kholo") runs, wake
+  word alone answers "Ji Basit, sun raha hoon". Other room
+  speech is ignored completely: no bubble, no queue, no brain,
+  no storage. "Rizshah ruk jao" still stops; "so jao" with the
+  HUD open sleeps back into the tray (no tray = stays awake and
+  says why, never strands a hidden process).
+- HUD open is unchanged always-listening (v0.14.1): speech is
+  the command, no wake word needed. Settings toggle (default
+  ON) can turn wake routing off, restoring tray any-speech
+  commands. Tray tooltip shows the real sleeping/awake state.
+- Honest limit, in Settings and docs: wake detection is still
+  transcript-based, so in tray mode a speech segment goes to
+  Groq Whisper (Basit's own key, nothing saved) before the wake
+  word is checked. Local/offline detection — audio staying on
+  the laptop until the wake word — is the next piece, not done.
+  15 new tests; mic/wake accuracy laptop-unverified.
+
+### v0.14.6 — monitor fixes: single-instance + scheduler tick (2026-12-31)
+
+- Push manifest regenerated: 8 files that existed locally but
+  were missing from the manifest (autostart, wake word/routing,
+  IDEAL_ASSISTANT_GAPS, v0.14.2-v0.14.5 tests) are now included,
+  so a fresh clone actually contains the code the HUD imports.
+- Single-instance lock (QLockFile in the app-data dir): a second
+  launch no longer starts a second mic listener/tray — a human
+  double-click gets a plain Roman Urdu message, an autostart
+  `--tray` second launch exits silently. Lock failure fails
+  open so the guard can never brick the app.
+- Scheduler tick in the HUD: every 60s (plus once shortly after
+  startup) due reminders are shown + spoken and due automations
+  run through the existing safety rules — only LOW-risk
+  pre-approved actions execute; Level 2+ actions queue for
+  Basit's approval and are never auto-executed.
+- Docs truth pass (this README + KNOWN_ISSUES): stale
+  "installer not built / nothing pushed" lines removed,
+  version/test counts corrected, laptop-unverified items
+  labelled. Provider User-Agent now derives from the package
+  version so it cannot go stale again.
+- 13 new tests (384 total, 1 skipped). Tray/lock/tick behaviour
+  on Basit's laptop remains unverified until his install.

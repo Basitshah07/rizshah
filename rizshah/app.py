@@ -25,6 +25,9 @@ from .memory.store import MemoryStore, contains_secret, \
     redact_secrets
 from .tools.local import build_registry
 from .voice.tts import NullTTS, make_voice_reply
+from .voice.wake_word import (WAKE_ONLY_REPLY_ENGLISH,
+                              WAKE_ONLY_REPLY_ROMAN_URDU,
+                              match_wake_word)
 
 
 class Rizshah:
@@ -154,6 +157,36 @@ class Rizshah:
         from .ai.config import save_config
         save_config(self.ai_config)
         return self.ai_config.barge_in_enabled
+
+    def autostart_status(self, manager=None) -> dict:
+        """Real registry state (v0.14.4), never the saved flag
+        alone — a stale Run entry must read as stale."""
+        from .client.autostart import default_manager
+        return (manager or default_manager()).status()
+
+    def apply_autostart(self, enabled: bool, manager=None) -> dict:
+        """Write/remove the HKCU Run entry and persist the flag
+        only as the registry actually reads back. Failure keeps
+        the flag at the real state and says so."""
+        from .client.autostart import default_manager
+        result = (manager or default_manager()).set_enabled(
+            bool(enabled))
+        self.ai_config.autostart_enabled = bool(result["enabled"])
+        from .ai.config import save_config
+        save_config(self.ai_config)
+        return result
+
+    def set_wake_word(self, enabled: bool) -> bool:
+        self.ai_config.wake_word_enabled = bool(enabled)
+        from .ai.config import save_config
+        save_config(self.ai_config)
+        return self.ai_config.wake_word_enabled
+
+    def set_close_to_tray(self, enabled: bool) -> bool:
+        self.ai_config.close_to_tray_enabled = bool(enabled)
+        from .ai.config import save_config
+        save_config(self.ai_config)
+        return self.ai_config.close_to_tray_enabled
 
     def test_ai_connection(self, config) -> dict:
         config.api_key = clean_api_key(config.api_key)
@@ -430,7 +463,14 @@ class Rizshah:
         if self.store.memory_enabled():
             self.store.add_message(conversation_id, "user", text, language)
 
-        intent = detect_intent(text)
+        # v0.14.3 wake word: "Riz, Chrome kholo" -> the command
+        # after the wake word is what runs; "Riz" alone just
+        # answers that it is listening (below, after the secret
+        # shield). Mid-sentence name mentions never match.
+        wake = match_wake_word(text)
+        effective_text = wake.command if wake and wake.command \
+            else text
+        intent = detect_intent(effective_text)
         plan = build_plan(intent, self.allowed_roots[0])
         task_id = None
         reply = None
@@ -475,12 +515,21 @@ class Rizshah:
         fast_path = intent.name != "chat" and \
             intent.confidence >= self.FAST_PATH_CONFIDENCE
 
-        if self.watcher.state.enabled and \
-                _is_screen_action_command(text):
+        if wake is not None and wake.wake_only:
+            # Wake word alone: answer locally, no LLM/tool/quota.
+            english = wake.greeting in ("hey", "hello", "hi")
+            reply = (WAKE_ONLY_REPLY_ENGLISH if english
+                     else WAKE_ONLY_REPLY_ROMAN_URDU)
+            result_dict = {"status": "wake", "summary": reply,
+                           "steps": [], "events": [],
+                           "tool": "wake_word",
+                           "wake_word": wake.wake_word}
+        elif self.watcher.state.enabled and \
+                _is_screen_action_command(effective_text):
             # Context command against the watched screen, e.g.
             # Gmail open + "Ahmed ko mail karo ke kal meeting
             # hai" -> validated plan -> Basit's approval in HUD.
-            screen_plan = self.plan_screen_task(text, language)
+            screen_plan = self.plan_screen_task(effective_text, language)
             if screen_plan["ok"]:
                 reply = ((screen_plan["say"] + "\n")
                          if screen_plan["say"] else "") + \
@@ -502,7 +551,7 @@ class Rizshah:
                                "tool": "screen_action_plan",
                                "error_kind": screen_plan["kind"]}
         elif intent.name == "explain_screen" and \
-                (self._llm_ready() or _asks_for_secrets(text)):
+                (self._llm_ready() or _asks_for_secrets(effective_text)):
             # Screen vision (v0.14) — explicit command only.
             # With a key: real vision analysis. Secret-reading
             # requests are refused here even without a key.
@@ -513,7 +562,7 @@ class Rizshah:
         elif fast_path or (intent.name != "chat" and
                            not self._llm_ready()):
             # Prebuilt command: local, instant, works offline/no key.
-            task_id = self.tasks.create_task(plan, description=text,
+            task_id = self.tasks.create_task(plan, description=effective_text,
                                              language=language)
             report = self.tasks.run_task(
                 task_id, approved=approved,

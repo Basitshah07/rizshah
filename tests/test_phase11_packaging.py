@@ -112,7 +112,9 @@ class TestPackagingArtifacts(unittest.TestCase):
             self.assertIn("Roman Urdu", text)
             self.assertGreater(len(text), 1000)
         install = (ROOT / "docs" / "INSTALLATION_GUIDE.md").read_text()
-        self.assertIn("not built yet", install)  # honest status
+        # honest status (v0.14.6): .exe IS built by GitHub Actions
+        self.assertIn("built by GitHub Actions", install)
+        self.assertNotIn("not built yet", install)
         self.assertIn("SmartScreen", install)
 
     def test_entry_point_exists(self):

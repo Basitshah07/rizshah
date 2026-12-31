@@ -58,4 +58,5 @@ across 60 files (app + tests).
   (Ollama/OpenAI-compatible): mocked/parsed offline only.
 - PDF extraction: PyMuPDF not installed on the build server; the
   honest-unavailable path is tested, real PDF reading is not.
-- The `.exe` installer: not built yet (Phase 11 packaging prep only).
+- The `.exe`: built by GitHub Actions (unsigned one-folder build);
+  clean-machine install test still pending.

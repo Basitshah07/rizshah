@@ -1,8 +1,12 @@
 # RIZSHAH Installation Guide
 
-Honest status: **the ready-to-install `.exe` is not built yet.**
-Phase 11 prepared everything needed to build it on Windows. There are
-two routes; both are free and need no API key or card.
+Honest status: **the Windows `.exe` is built by GitHub Actions**
+on every push to this repo (one-folder PyInstaller build,
+unsigned — SmartScreen "More info -> Run anyway" expected).
+Download the `RIZSHAH-windows` artifact from the Actions tab,
+extract it, keep the folder together and run `RIZSHAH.exe`
+inside it. The routes below remain as fallbacks; both are free
+and need no API key or card.
 
 ## Route A — Build on your own laptop (no GitHub needed)
 
@@ -28,10 +32,10 @@ two routes; both are free and need no API key or card.
 
 ## Route B — GitHub Actions Windows build
 
-If the repo is pushed to GitHub (Basit's approval first), the
-workflow in `.github/workflows/build-windows.yml` builds on a real
-Windows runner and uploads `RIZSHAH-windows` as a downloadable
-artifact. Download it, unzip, run `RIZSHAH.exe`.
+The repo is public on GitHub; the workflow in
+`.github/workflows/build-windows.yml` builds on a real Windows
+runner on every push and uploads `RIZSHAH-windows` as a
+downloadable artifact. Download it, unzip, run `RIZSHAH.exe`.
 
 ## First run
 
@@ -55,9 +59,12 @@ RIZSHAH installs no hidden background service.
 
 # Roman Urdu Guide
 
-Sach ye hai: **ready-to-install `.exe` abhi bani nahi hai.** Phase 11
-mein Windows par build karne ki saari tayyari ho gayi hai. Do tareeqay
-hain, dono free hain, koi API key ya card nahi chahiye.
+Sach ye hai: **Windows `.exe` GitHub Actions bana deta hai** har
+push par (one-folder build, unsigned — SmartScreen par "More info
+-> Run anyway" dabana parega). Actions tab se `RIZSHAH-windows`
+artifact download karo, unzip karo, folder saath rakho aur andar
+`RIZSHAH.exe` chalao. Neeche walay tareeqay backup hain, dono free
+hain, koi API key ya card nahi chahiye.
 
 ## Tareeqa A — Apne laptop par build karo (GitHub ki zaroorat nahi)
 
@@ -79,9 +86,9 @@ hain, dono free hain, koi API key ya card nahi chahiye.
 
 ## Tareeqa B — GitHub Actions se build
 
-Agar repo GitHub par push ho jaye (pehle Basit ki ijazat), to
-`.github/workflows/build-windows.yml` asal Windows machine par build
-karke `RIZSHAH-windows` artifact de degi. Download karo, unzip karo,
+Repo GitHub par public hai; `.github/workflows/build-windows.yml`
+har push par asal Windows machine par build karke
+`RIZSHAH-windows` artifact de deti hai. Download karo, unzip karo,
 `RIZSHAH.exe` chalao.
 
 ## Pehli dafa chalane par

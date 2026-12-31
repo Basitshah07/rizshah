@@ -41,7 +41,9 @@ class ProviderUnavailable(RuntimeError):
 # commonly blocked by Cloudflare in front of api.groq.com (403,
 # error 1010) even with a perfectly valid key. Identify honestly
 # as RIZSHAH instead.
-USER_AGENT = ("RIZSHAH/0.14.2 (Windows; "
+from .. import __version__ as _VERSION
+
+USER_AGENT = (f"RIZSHAH/{_VERSION} (Windows; "
               "+https://github.com/Basitshah07/rizshah)")
 
 

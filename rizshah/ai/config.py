@@ -175,6 +175,16 @@ class AIConfig:
     # starts listening. Default ON; Settings toggle for speakers
     # where echo may false-trigger.
     barge_in_enabled: bool = True
+    # Wake-word resident process (v0.14.4): autostart default OFF
+    # (Basit turns it on in Settings — nothing registers itself);
+    # close-to-tray default ON so closing the HUD keeps the tray
+    # process listening instead of killing the wake word.
+    autostart_enabled: bool = False
+    close_to_tray_enabled: bool = True
+    # Wake word in tray mode (v0.14.5): ON by default — hidden
+    # in tray, only "Riz"/"Rizshah" wakes RIZSHAH; HUD open
+    # stays always-listening either way.
+    wake_word_enabled: bool = True
 
     def __post_init__(self):
         if self.provider not in PROVIDERS:
@@ -206,6 +216,10 @@ class AIConfig:
                 "configured": self.configured,
                 "masked_key": self.masked_key(),
                 "barge_in_enabled": self.barge_in_enabled,
+                "autostart_enabled": self.autostart_enabled,
+                "close_to_tray_enabled":
+                    self.close_to_tray_enabled,
+                "wake_word_enabled": self.wake_word_enabled,
                 "label": PROVIDERS[self.provider]["label"]}
 
 
@@ -246,7 +260,13 @@ def load_config(path: Path | None = None) -> AIConfig:
                     vision_model=str(data.get("vision_model") or ""),
                     api_key=str(data.get("api_key") or ""),
                     barge_in_enabled=bool(
-                        data.get("barge_in_enabled", True)))
+                        data.get("barge_in_enabled", True)),
+                    autostart_enabled=bool(
+                        data.get("autostart_enabled", False)),
+                    close_to_tray_enabled=bool(
+                        data.get("close_to_tray_enabled", True)),
+                    wake_word_enabled=bool(
+                        data.get("wake_word_enabled", True)))
 
 
 def save_config(config: AIConfig, path: Path | None = None) -> Path:
@@ -255,7 +275,11 @@ def save_config(config: AIConfig, path: Path | None = None) -> Path:
     payload = {"provider": config.provider, "model": config.model,
                "vision_model": config.vision_model,
                "api_key": config.api_key,
-               "barge_in_enabled": config.barge_in_enabled}
+               "barge_in_enabled": config.barge_in_enabled,
+               "autostart_enabled": config.autostart_enabled,
+               "close_to_tray_enabled":
+                   config.close_to_tray_enabled,
+               "wake_word_enabled": config.wake_word_enabled}
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     try:

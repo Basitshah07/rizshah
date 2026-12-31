@@ -73,7 +73,9 @@ class HeaderTests(unittest.TestCase):
         headers = {k.lower(): v for k, v in
                    captured["headers"].items()}
         self.assertEqual(headers["user-agent"], USER_AGENT)
-        self.assertIn("RIZSHAH/0.14.2", headers["user-agent"])
+        from rizshah import __version__
+        self.assertIn(f"RIZSHAH/{__version__}",
+                      headers["user-agent"])
         self.assertNotIn("python-urllib",
                          headers["user-agent"].lower())
         self.assertEqual(headers["accept"], "application/json")

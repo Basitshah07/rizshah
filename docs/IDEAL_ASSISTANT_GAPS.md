@@ -19,14 +19,14 @@ system-tray background mode listening locally for the wake word.
 
 | Piece | Status | Plan / evidence |
 |---|---|---|
-| Wake-word matcher ("riz" / "rizshah", Urdu-script + Roman variants, false-positive guards e.g. "rizq", names inside sentences) | NOT DONE | Next increment: pure matcher + state machine with unit tests |
+| Wake-word matcher ("riz" / "rizshah", Urdu-script + Roman variants, false-positive guards e.g. "rizq", names inside sentences) | DONE (logic, v0.14.3) | rizshah/voice/wake_word.py: whole-token start-of-utterance matching, greeting prefixes, remainder command preserved; app.handle strips wake prefix, wake-only answers locally; 17 new tests |
 | Local/offline wake detection (audio leaves laptop only after wake/command, nothing saved) | NOT DONE | Evaluate free options that survive PyInstaller Windows build (e.g. openWakeWord ONNX, Vosk small model, Porcupine free tier limits); guard fallback honestly if none fits free-first |
-| Always-listening integration: wake -> HUD show + listen; sleep/pause states; barge-in unchanged | PARTIAL | Always-listening + barge-in exist (v0.14.1, laptop-unverified); wake gating not wired |
-| System tray background mode (minimize/close-to-tray, tray menu: open/pause/quit, honest "listening" indicator) | NOT DONE | PySide6 QSystemTrayIcon; mock-tested logic, tray rendering laptop-verified |
-| Windows autostart setting (HKCU Run key, user toggle in Settings, default ask-first) | NOT DONE | Registry logic unit-tested with mocked winreg; real registry write laptop-verified |
+| Always-listening integration: wake -> HUD show + listen; sleep/pause states; barge-in unchanged | DONE (logic, v0.14.5) | WakeRouter wired into HUD _on_heard: hidden in tray = sleeping, only "Riz"/"Rizshah" wakes (HUD shows, command runs, other speech ignored with no bubble/queue/brain); HUD open stays always-listening; "so jao" sleeps to tray, Settings toggle default ON; 15 new tests. Mic/barge-in laptop-unverified |
+| System tray background mode (close-to-tray, tray menu: open/pause/quit, honest "listening" tooltip) | DONE (logic, v0.14.4) | QSystemTrayIcon wired in HUD; close decision pure+tested (no tray = really closes); tray rendering laptop-unverified |
+| Windows autostart setting (HKCU Run key, user toggle in Settings, default OFF) | DONE (logic, v0.14.4) | rizshah/client/autostart.py: read-back-verified apply, stale-entry detection, `--tray` login launch; fake-registry tests; real registry write laptop-unverified |
 | Wake accuracy on Basit's mic/room | NOT VERIFIED | Only his laptop test can confirm; never claim before that |
 
-## Benchmark audit (2026-12-28, v0.14.2)
+## Benchmark audit (2026-12-28, v0.14.3)
 
 | Area | Status | Evidence / gap |
 |---|---|---|
@@ -43,16 +43,18 @@ system-tray background mode listening locally for the wake word.
 | Always-listening + barge-in | PARTIAL | Built v0.14.1; mic/speaker/echo behaviour laptop-unverified |
 | Spoken replies 2-3 sentences | DONE (logic) | TTS cap + prompt rule tested |
 | Safe close app | NOT DONE | Honestly refuses; unsaved-work detection pending |
-| Wake word / tray / autostart | NOT DONE | See top priority above |
+| Wake word / tray / autostart | PARTIAL | Matcher + gate v0.14.3, tray + autostart v0.14.4, gate wired into tray listener v0.14.5 (logic); local/offline detection NOT DONE — tray speech still transcribed via Groq Whisper before wake check, stated in Settings |
 | Installer clean-machine test | NOT DONE | Actions build works; clean Windows profile test pending Basit |
 
 ## Daily increment order (papers period)
 
-1. v0.14.2 secret shield (this increment, tested).
-2. Wake-word matcher + activation state machine (pure logic + tests).
+1. v0.14.2 secret shield (tested).
+2. v0.14.3 wake-word matcher + activation state machine (tested, 342 total).
 3. Local wake detection evaluation + integration behind honest
-   fallback; tray background mode.
-4. Autostart setting + Settings toggles + UI/docs honest limits.
+   fallback (transcript-based wake check until then, stated in
+   Settings v0.14.5).
+4. DONE v0.14.5: WakeWordGate wired into tray listener
+   (sleeping until wake word) + Settings toggle.
 5. Safe-close unsaved-work detection; proactive daily summary polish.
 6. Full regression + Actions Windows build; install checklist for
    Basit with exact laptop tests (wake word, barge-in, vision).

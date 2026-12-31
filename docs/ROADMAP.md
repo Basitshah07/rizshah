@@ -16,7 +16,7 @@ No placeholder is ever reported complete.
 | 8 | Research + documents: search providers, extraction, cited reports, injection guard, document summary/Q&A, report writing, traceback helper | DONE for tested logic (139 cumulative, 1 skipped); live web search + PDF/PyMuPDF PARTIAL until laptop/online check |
 | 9 | Automation: scheduler (once/daily/weekly, Asia/Karachi), approval-queueing runner, history, notifications, reminders, daily summary | DONE for tested logic (152 cumulative, 1 skipped); Windows Task Scheduler registration PARTIAL/unverified; no hidden background execution by design |
 | 10 | Security + reliability audit, full test report | DONE (175 cumulative, 1 skipped); 5 audit findings fixed with regression tests; docs/TESTING_REPORT.md + docs/KNOWN_ISSUES.md |
-| 11 | **Windows installer**: PyInstaller build on Windows / GitHub Actions Windows runner, first-run setup, clean-machine test, user guide | PACKAGING PREP DONE (185 cumulative, 1 skipped): spec, icon, build scripts, Actions workflow file, first-run logic, bilingual guides, verified source ZIP. **.exe NOT built** — needs Windows build (laptop script or approved GitHub push) + clean-machine test |
+| 11 | **Windows installer**: PyInstaller build on Windows / GitHub Actions Windows runner, first-run setup, clean-machine test, user guide | PACKAGING PREP DONE (185 cumulative, 1 skipped): spec, icon, build scripts, Actions workflow file, first-run logic, bilingual guides, verified source ZIP. **.exe built by GitHub Actions on every push (unsigned, one-folder); clean-machine test still pending |
 
 ## Installer route (Phase 11, decided now so nothing is faked early)
 

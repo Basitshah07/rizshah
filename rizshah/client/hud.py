@@ -27,17 +27,20 @@ import random
 import re
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 try:
     from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
-    from PySide6.QtGui import (QColor, QFont, QLinearGradient, QPainter,
-                               QPen, QRadialGradient)
+    from PySide6.QtGui import (QAction, QColor, QFont, QIcon,
+                               QLinearGradient, QPainter, QPen,
+                               QRadialGradient)
     from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
-                                   QDialog,
-                                   QFrame, QHBoxLayout, QLabel,
-                                   QLineEdit, QMainWindow, QMessageBox,
-                                   QPushButton, QScrollArea, QSizePolicy,
-                                   QTextEdit, QVBoxLayout, QWidget)
+                                   QDialog, QFrame, QHBoxLayout,
+                                   QLabel, QLineEdit, QMainWindow,
+                                   QMenu, QMessageBox, QPushButton,
+                                   QScrollArea, QSizePolicy,
+                                   QSystemTrayIcon, QTextEdit,
+                                   QVBoxLayout, QWidget)
 except ImportError as exc:  # clear, honest failure
     raise SystemExit(
         "RIZSHAH HUD needs PySide6:  pip install PySide6\n"
@@ -46,6 +49,7 @@ except ImportError as exc:  # clear, honest failure
 from .. import __version__
 from ..app import Rizshah
 from ..ai.config import (PROVIDERS, AIConfig, clean_api_key,
+                         config_dir,
                          connection_error_text, diagnostic_line,
                          setup_hint_text, validate_key)
 from ..voice.live import (LiveVoiceInput, LiveVoiceOutput,
@@ -54,6 +58,16 @@ from ..voice.always_listen import (AlwaysListener,
                                      is_hallucination,
                                      is_stop_command)
 from ..voice.whisper import WhisperVoiceInput
+from ..voice.wake_routing import (SLEEP_NO_TRAY_REPLY_ROMAN_URDU,
+                                  TRAY_TRANSCRIPT_LIMIT_ROMAN_URDU,
+                                  WakeRouter)
+from .autostart import (CLOSED_APP_LIMIT_ROMAN_URDU,
+                        autostart_status_text, decide_close,
+                        starts_in_tray)
+from .scheduler_tick import TICK_INTERVAL_MS, run_scheduler_tick
+from .single_instance import (ALREADY_RUNNING_ROMAN_URDU,
+                              acquire_single_instance,
+                              second_launch_action)
 from .chat_format import (MODES, QUICK_CHIPS, CoreState,
                           CoreStateMachine, bubble_html, mode_content,
                           typing_indicator)
@@ -512,6 +526,26 @@ class SettingsTestWorker(QThread):
                             "error": f"{exc.__class__.__name__}: {exc}"})
 
 
+class SchedulerTickWorker(QThread):
+    """One 60s scheduler tick off the UI thread (v0.14.6).
+    Level 2+ automations queue for approval inside run_due;
+    they are never auto-executed here."""
+    done = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, scheduler, parent=None):
+        super().__init__(parent)
+        self._scheduler = scheduler
+
+    def run(self):
+        try:
+            self.done.emit(run_scheduler_tick(self._scheduler))
+        except Exception as exc:
+            self.failed.emit(
+                f"Scheduler tick fail ({exc.__class__.__name__}: "
+                f"{exc})")
+
+
 class SettingsDialog(QDialog):
     """AI brain settings: Groq FREE default, Grok xAI optional.
     Key is password-masked, saved only on this laptop."""
@@ -593,6 +627,37 @@ class SettingsDialog(QDialog):
             "bolo, recording disk par save nahi hoti.")
         barge_note.setWordWrap(True)
         layout.addWidget(barge_note)
+
+        # Wake-word resident process (v0.14.4): autostart +
+        # close-to-tray. Toggles apply when this dialog closes
+        # (same as barge-in above), registry read-back decides
+        # the honest result shown in chat.
+        self.autostart_checkbox = QCheckBox(
+            "Autostart: Windows login par RIZSHAH khud tray "
+            "mein aa jaye ('Riz' / 'Rizshah' sunne ke liye)")
+        self.autostart_checkbox.setChecked(bool(
+            agent.autostart_status().get("enabled")))
+        layout.addWidget(self.autostart_checkbox)
+        self.close_tray_checkbox = QCheckBox(
+            "Window band karun to tray mein chalta rahe "
+            "(sunna band nahi hoga); asal band tray menu ke "
+            "Quit se hoga")
+        self.close_tray_checkbox.setChecked(bool(getattr(
+            current, "close_to_tray_enabled", True)))
+        layout.addWidget(self.close_tray_checkbox)
+        self.wake_checkbox = QCheckBox(
+            "Wake word: tray mein chhupa hoon to sirf 'Riz' / "
+            "'Rizshah' par jaagun, baqi baatein ignore karun "
+            "(HUD khula ho to hamesha sunta rahunga)")
+        self.wake_checkbox.setChecked(bool(getattr(
+            current, "wake_word_enabled", True)))
+        layout.addWidget(self.wake_checkbox)
+        tray_note = QLabel(
+            autostart_status_text(agent.autostart_status())
+            + " " + CLOSED_APP_LIMIT_ROMAN_URDU
+            + " " + TRAY_TRANSCRIPT_LIMIT_ROMAN_URDU)
+        tray_note.setWordWrap(True)
+        layout.addWidget(tray_note)
 
         self.status_label = QLabel(self._initial_status_text())
         self.status_label.setWordWrap(True)
@@ -676,7 +741,13 @@ class SettingsDialog(QDialog):
                             .strip()),
                         api_key=key,
                         barge_in_enabled=(
-                            self.barge_checkbox.isChecked()))
+                            self.barge_checkbox.isChecked()),
+                        autostart_enabled=(
+                            self.autostart_checkbox.isChecked()),
+                        close_to_tray_enabled=(
+                            self.close_tray_checkbox.isChecked()),
+                        wake_word_enabled=(
+                            self.wake_checkbox.isChecked()))
 
     def _validated(self, config: AIConfig) -> bool:
         """Prefix gate: wrong/incomplete copy is explained and
@@ -813,6 +884,11 @@ class RizshahWindow(QMainWindow):
         # owns the mic; utterances queue while a command runs or
         # an approval dialog is open — never lost, never doubled.
         self._listening_on = True
+        # Wake-word routing (v0.14.5): HUD open = always
+        # listening; hidden in tray = sleeping until
+        # "Riz"/"Rizshah" (Settings toggle, default ON).
+        self._wake_router = WakeRouter(enabled=bool(getattr(
+            self.agent.ai_config, "wake_word_enabled", True)))
         self._speaking = False
         self._speak_worker = None
         self._transcribing = False
@@ -884,6 +960,18 @@ class RizshahWindow(QMainWindow):
         self._watch_timer = QTimer(self)
         self._watch_timer.timeout.connect(self._poll_watch)
         self._watch_timer.start(3000)
+        # Scheduler tick (v0.14.6): due reminders/automations
+        # fire while RIZSHAH is open instead of waiting for a
+        # manual run_due_automations command.
+        self._tick_busy = False
+        self._scheduler_timer = QTimer(self)
+        self._scheduler_timer.timeout.connect(self._tick_scheduler)
+        self._scheduler_timer.start(TICK_INTERVAL_MS)
+        QTimer.singleShot(5000, self._tick_scheduler)
+        self._quitting = False
+        self._tray_notified = False
+        self._tray = None
+        self._setup_tray()
         self.command_input.setFocus()
         # Always listening from startup (Basit's direction).
         # Failure is shown honestly via _on_listener_error.
@@ -1097,6 +1185,19 @@ class RizshahWindow(QMainWindow):
         self.agent.set_barge_in(dialog.barge_checkbox.isChecked())
         self.listener.barge_enabled = bool(getattr(
             self.agent.ai_config, "barge_in_enabled", True))
+        self.agent.set_close_to_tray(
+            dialog.close_tray_checkbox.isChecked())
+        self.agent.set_wake_word(
+            dialog.wake_checkbox.isChecked())
+        self._wake_router.set_enabled(
+            dialog.wake_checkbox.isChecked())
+        self._refresh_tray_tooltip()
+        wanted = dialog.autostart_checkbox.isChecked()
+        before = self.agent.autostart_status()
+        if wanted != bool(before.get("enabled")) or (
+                wanted and not before.get("matches")):
+            result = self.agent.apply_autostart(wanted)
+            self._add_bubble("system", result["message"])
         outcome = dialog.outcome or {}
         if not outcome.get("saved"):
             return
@@ -1455,34 +1556,63 @@ class RizshahWindow(QMainWindow):
         if is_hallucination(text) or is_hallucination(heard):
             self._process_utterance_queue()
             return
+        # Wake-word routing (v0.14.5): hidden in tray, anything
+        # not addressed to RIZSHAH is ignored completely — no
+        # bubble, no queue, no brain, no storage.
+        decision = self._wake_router.route(text)
+        if decision.action == "ignore":
+            self._process_utterance_queue()
+            return
+        if decision.show_hud:
+            self._show_from_tray()
         if heard:
             self._add_bubble(
                 "system",
                 f"Maine suna: \"{heard}\""
                 + (f"  ({provider})" if provider else ""))
-        if self._busy or self._modal_open:
-            if is_stop_command(text):
-                pass  # stop handled below, immediately
+        if decision.action == "sleep":
+            if self.tray_available:
+                self._add_bubble("rizshah", decision.reply)
+                self._speak(decision.reply, "roman_urdu")
+                self.hide()
+                self._wake_router.set_hud_visible(False)
+                self._refresh_tray_tooltip()
             else:
-                self._text_queue.append(text)
+                # No tray: hiding would strand RIZSHAH where it
+                # cannot hear the wake word. Stay awake, say so.
+                self._wake_router.set_hud_visible(True)
                 self._add_bubble(
-                    "system",
-                    "Sun liya hai — pehla kaam khatam hotay hi "
-                    "ye command chala dunga.")
-                return
-        if is_stop_command(text):
+                    "rizshah", SLEEP_NO_TRAY_REPLY_ROMAN_URDU)
+                self._speak(SLEEP_NO_TRAY_REPLY_ROMAN_URDU,
+                            "roman_urdu")
+            self._process_utterance_queue()
+            return
+        if decision.action == "wake_only":
+            self._add_bubble("rizshah", decision.reply)
+            self._speak(decision.reply, decision.language)
+            self._process_utterance_queue()
+            return
+        if decision.action == "stop":
             # "ruk jao / stop": cancel speech + screen task,
             # drop queued utterances, answer the stop itself.
             self._stop_speaking()
             self.agent.stop_screen_task()
             self.stop_button.setEnabled(False)
             self._utterance_queue.clear()
+            self._text_queue.clear()
             self._add_bubble(
                 "rizshah",
                 "Theek hai Basit, ruk gaya hoon. Ab bolo, "
                 "kya karna hai?")
             return
-        self._submit(text)
+        if self._busy or self._modal_open:
+            self._text_queue.append(decision.command)
+            self._add_bubble(
+                "system",
+                "Sun liya hai — pehla kaam khatam hotay hi "
+                "ye command chala dunga.")
+            return
+        self._submit(decision.command)
 
     def _on_voice_failed(self, message: str):
         self._transcribing = False
@@ -1666,7 +1796,139 @@ class RizshahWindow(QMainWindow):
         self._add_bubble("system", message)
         self._process_utterance_queue()
 
+    # -- system tray (v0.14.4) ------------------------------------
+    def _setup_tray(self):
+        """Tray icon so RIZSHAH stays resident (and listening
+        for 'Riz'/'Rizshah') with the HUD closed. No tray on
+        this system = close really closes; never strand a
+        hidden process Basit cannot reach."""
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray = None
+            return
+        icon = QIcon()
+        for candidate in (
+                getattr(sys, "_MEIPASS", ""),
+                str(Path(__file__).resolve().parents[2])):
+            if candidate:
+                path = Path(candidate) / "assets" / "rizshah.png"
+                if path.exists():
+                    icon = QIcon(str(path))
+                    break
+        if icon.isNull():
+            icon = self.style().standardIcon(
+                self.style().StandardPixmap.SP_ComputerIcon)
+        self.setWindowIcon(icon)
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip(
+            "RIZSHAH — sun raha hoon ('Riz' / 'Rizshah' bolo). "
+            "Double-click: HUD kholo.")
+        menu = QMenu()
+        open_action = QAction("RIZSHAH kholo", self)
+        open_action.triggered.connect(self._show_from_tray)
+        menu.addAction(open_action)
+        self._tray_listen_action = QAction(
+            "Sunna band karo", self)
+        self._tray_listen_action.triggered.connect(
+            self._tray_toggle_listen)
+        menu.addAction(self._tray_listen_action)
+        menu.addSeparator()
+        quit_action = QAction("Quit — bilkul band karo", self)
+        quit_action.triggered.connect(self._quit_from_tray)
+        menu.addAction(quit_action)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._tray_activated)
+        tray.show()
+        self._tray = tray
+
+    @property
+    def tray_available(self) -> bool:
+        return self._tray is not None
+
+    def _tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.DoubleClick,
+                      QSystemTrayIcon.ActivationReason.Trigger):
+            self._show_from_tray()
+
+    def _refresh_tray_tooltip(self):
+        if getattr(self, "_tray", None) is not None:
+            self._tray.setToolTip(
+                "RIZSHAH — " + self._wake_router.status_line()
+                + " Double-click: HUD kholo.")
+
+    def _tick_scheduler(self):
+        if self._tick_busy or self._quitting:
+            return
+        scheduler = getattr(self.agent, "scheduler", None)
+        if scheduler is None:
+            return
+        self._tick_busy = True
+        worker = SchedulerTickWorker(scheduler, parent=self)
+        worker.done.connect(self._on_scheduler_tick)
+        worker.failed.connect(self._on_scheduler_tick_failed)
+        self._track(worker)
+
+    def _on_scheduler_tick(self, messages):
+        self._tick_busy = False
+        spoken = []
+        for message in messages or []:
+            self._add_bubble("rizshah", message["text"])
+            if message.get("speak"):
+                spoken.append(message["text"])
+            if (self._tray is not None and not self.isVisible()):
+                self._tray.showMessage("RIZSHAH", message["text"])
+        if spoken and not self._speaking and not self._modal_open:
+            self._speak(" ".join(spoken), "roman_urdu")
+
+    def _on_scheduler_tick_failed(self, message):
+        self._tick_busy = False
+        self._add_bubble("system", message)
+
+    def _show_from_tray(self):
+        self._wake_router.set_hud_visible(True)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._refresh_tray_tooltip()
+
+    def _tray_toggle_listen(self):
+        self._listen_button_clicked()
+        self._tray_listen_action.setText(
+            "Sunna band karo" if self._listening_on
+            else "Sunna on karo")
+
+    def _quit_from_tray(self):
+        # The one true exit: after this, nothing can hear the
+        # wake word until RIZSHAH is opened again (or autostart
+        # brings it back at next login).
+        self._quitting = True
+        self._stop_speaking()
+        self.listener.stop()
+        if self._tray is not None:
+            self._tray.hide()
+        QApplication.quit()
+
     def closeEvent(self, event):  # noqa: N802 - Qt API
+        decision = decide_close(
+            close_to_tray_enabled=bool(getattr(
+                self.agent.ai_config,
+                "close_to_tray_enabled", True)),
+            tray_available=self.tray_available,
+            quitting=self._quitting,
+            already_notified=self._tray_notified)
+        if decision.action == "hide_to_tray":
+            event.ignore()
+            self.hide()
+            self._wake_router.set_hud_visible(False)
+            self._refresh_tray_tooltip()
+            if decision.notify:
+                self._tray_notified = True
+                self._tray.showMessage(
+                    "RIZSHAH tray mein chal raha hai",
+                    "Window band hua, sunna nahi — 'Riz' / "
+                    "'Rizshah' bolo to aa jaunga. Bilkul band "
+                    "karna ho to tray icon par right-click → "
+                    "Quit.")
+            return
         self._stop_speaking()
         self.listener.stop()
         super().closeEvent(event)
@@ -1677,10 +1939,32 @@ class RizshahWindow(QMainWindow):
             self._stop_speaking()
 
 
+_INSTANCE_LOCK = None  # kept alive for the process lifetime
+
+
 def main() -> int:
+    global _INSTANCE_LOCK
     app = QApplication(sys.argv)
+    acquired, _INSTANCE_LOCK = acquire_single_instance(config_dir())
+    if not acquired:
+        # Second launch: never a second listener/tray. Autostart
+        # (--tray) exits silently; a human double-click gets told.
+        if second_launch_action(sys.argv) == "message":
+            QMessageBox.information(
+                None, "RIZSHAH", ALREADY_RUNNING_ROMAN_URDU)
+        return 0
     window = RizshahWindow()
-    window.show()
+    if window.tray_available:
+        # Closing the HUD must not kill the tray listener.
+        app.setQuitOnLastWindowClosed(False)
+    if starts_in_tray() and window.tray_available:
+        # Autostart launch: resident + sleeping in tray, HUD
+        # hidden until Basit says 'Riz'/'Rizshah' or opens
+        # the tray (wake routing v0.14.5).
+        window._wake_router.set_hud_visible(False)
+        window._refresh_tray_tooltip()
+    else:
+        window.show()
     return app.exec()
 
 

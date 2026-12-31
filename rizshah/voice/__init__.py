@@ -11,6 +11,10 @@ from .tts import (
     EdgeTTSProvider, NullTTS, VoiceReply, make_voice_reply,
     voice_for_language,
 )
+from .wake_word import (
+    GateDecision, GateState, WakeMatch, WakeWordGate,
+    is_sleep_phrase, match_wake_word,
+)
 
 __all__ = [
     "CapturedAudio", "EdgeTTSPlayer", "EdgeTTSProvider",
@@ -19,4 +23,6 @@ __all__ = [
     "OptionalMicCapture", "PushToTalkController", "STTUnavailable",
     "TTSPlaybackController", "Transcript", "VoiceLoop", "VoiceReply",
     "make_voice_reply", "normalize_transcript", "voice_for_language",
+    "GateDecision", "GateState", "WakeMatch", "WakeWordGate",
+    "is_sleep_phrase", "match_wake_word",
 ]

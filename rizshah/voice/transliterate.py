@@ -69,7 +69,7 @@ WORD_MAP = {
     "سرچ": "search", "ریسرچ": "research", "ایرر": "error",
     "غلطی": "error", "ڈپلیکیٹ": "duplicate", "ہیش": "hash",
     "میموری": "memory", "اسٹوریج": "storage", "ڈسک": "disk",
-    "ریز": "riz", "شاہ": "shah", "رزشاہ": "rizshah",
+    "ریز": "riz", "رز": "riz", "شاہ": "shah", "رزشاہ": "rizshah",
     "بسط": "basit", "باسط": "basit",
 }
 

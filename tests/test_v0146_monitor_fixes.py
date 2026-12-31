@@ -119,6 +119,10 @@ class SchedulerTickRealSchedulerTests(unittest.TestCase):
         self.assertIsNotNone(self.scheduler)
 
     def tearDown(self):
+        # Close the SQLite connection BEFORE deleting the tmp dir:
+        # on Windows an open connection locks test.db and cleanup
+        # fails with PermissionError WinError 32 (CI run #14).
+        self.agent.close()
         self.tmp.cleanup()
 
     def test_due_reminder_fires_on_tick(self):

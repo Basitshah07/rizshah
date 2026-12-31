@@ -143,6 +143,7 @@ class AppWakeTests(unittest.TestCase):
                            db_path=":memory:")
 
     def tearDown(self):
+        self.app.close()  # same Windows file-lock hygiene as v0.14.6
         self._tmp.cleanup()
 
     def test_wake_only_answers_locally(self):

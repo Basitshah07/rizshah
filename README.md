@@ -15,12 +15,12 @@ and remembers approved information.
 > HUD screenshot coming soon — the Jarvis-style interface runs on Basit's
 > Windows laptop; a real capture will be added here. No mockups.
 
-**Status (2026-12-31): v0.14.6, 384 unittest (1 skipped).** This
+**Status (2026-12-31): v0.14.7, 397 unittest (1 skipped).** This
 repo is public and pushed; Windows builds are produced by GitHub
 Actions on every push (PyInstaller one-folder build, unsigned —
 SmartScreen "More info -> Run anyway" expected). Basit has run
 builds up to v0.14.1 on his laptop (HUD renders, Groq brain
-connects, voice/screen feedback given); v0.14.2-v0.14.6 changes
+connects, voice/screen feedback given); v0.14.2-v0.14.7 changes
 (secret shield, wake word, tray + autostart, wake routing,
 single-instance lock, scheduler tick) are test-verified here but
 **laptop-unverified** until his post-papers install. Wake-word
@@ -31,7 +31,13 @@ into the tray listener (hidden in tray, only "Riz"/"Rizshah"
 wakes RIZSHAH; HUD open stays always-listening); v0.14.6 added a
 single-instance lock and a 60s scheduler tick so due
 reminders/automations fire while RIZSHAH is open (Level 2+
-actions still queue for approval, never auto-run). Wake
+actions still queue for approval, never auto-run); v0.14.7
+added a daily self-imposed AI budget ledger (90 calls/day
+Karachi time for the free provider; non-essential calls —
+LIVE WATCH vision, result phrasing, connection test — are
+refused first so real commands keep a reserve; it is
+RIZSHAH's own limit, not Groq's verdict, and local fast-path
+commands are never blocked). Wake
 detection is still transcript-based via Groq Whisper;
 local/offline detection is the next piece — see
 `docs/IDEAL_ASSISTANT_GAPS.md`. Note honestly: if the app is
@@ -439,3 +445,27 @@ permission/approval gate.
   version so it cannot go stale again.
 - 13 new tests (384 total, 1 skipped). Tray/lock/tick behaviour
   on Basit's laptop remains unverified until his install.
+
+### v0.14.7 — daily AI budget ledger (2026-12-31)
+
+- Monitor P1: no quota counter existed, so tray speech, LIVE
+  WATCH vision and the second result-phrasing brain call could
+  silently burn the free tier (~100 Groq requests/day shared)
+  and Basit would learn only from raw 429s.
+- New `rizshah/ai/quota.py`: persistent per-provider daily
+  ledger (counts only, no key material) in the config dir,
+  Asia/Karachi rollover, categories brain/whisper/vision/test,
+  counted at the two provider choke points. Budget 90/day for
+  the free provider only (paid Grok uncapped, offline never
+  counts). From 70% used, non-essential calls (LIVE WATCH
+  vision, result phrasing, connection test) are refused first
+  with local fallback; essential chat/Whisper/explicit vision
+  run to the hard budget, then refuse in plain Roman Urdu
+  saying it is RIZSHAH's own limit, not Groq's. Fast-path
+  local commands never touch the ledger. Corrupt ledger fails
+  open with an honest note. `ai_status` now carries the quota
+  status line.
+- `docs/SECURITY.md` corrected: microphone is always-listening
+  (v0.14.1) + tray wake routing (v0.14.5), not push-to-talk.
+- 13 new tests (397 total, 1 skipped). Laptop behaviour of
+  v0.14.2-v0.14.7 remains unverified until Basit's install.

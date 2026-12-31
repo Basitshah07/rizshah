@@ -126,6 +126,9 @@ class Rizshah:
             "status")
         status["last_test_detail"] = (self._ai_last_test or {}).get(
             "detail", "")
+        quota_status = getattr(self.provider, "quota_status", None)
+        if callable(quota_status):
+            status["quota"] = quota_status()
         return status
 
     def apply_ai_config(self, config) -> dict:
@@ -279,6 +282,12 @@ class Rizshah:
         local = " ".join(x for x in (fallback, summary) if x) or \
             compose_reply(result["status"], language,
                           intent=call["tool"], detail=summary)
+        # v0.14.7: phrasing is a second, non-essential brain call —
+        # skip it when the daily budget is in reserve (local text
+        # is honest and free).
+        allows = getattr(self.provider, "quota_allows", None)
+        if callable(allows) and not allows(essential=False):
+            return local
         try:
             return self.provider.chat_llm(
                 [{"role": "user", "content":

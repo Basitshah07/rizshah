@@ -34,7 +34,7 @@ system-tray background mode listening locally for the wake word.
 | Honest status | DONE (logic) | Save+Test honesty, 401 vs 403 diagnostics, brain_state never claims connected untested |
 | Plain Roman Urdu + mirroring | PARTIAL | Prompt rules + templates tested; real tone on laptop unverified |
 | Memory refuses secrets | DONE (v0.14.2) | Secret shield: gsk_/xai-/github_pat_/AIza/JWT + Roman Urdu labelled secrets refused/redacted everywhere; pasted secret intercepted before LLM/storage; 8 new tests |
-| Proactive, approval-bound | PARTIAL | Scheduler queues Level 2+ for approval; no hidden background; proactive suggestions limited |
+| Proactive, approval-bound | PARTIAL | Scheduler queues Level 2+ for approval; no hidden background; daily quota budget with reserve + Roman Urdu warnings since v0.14.7; proactive suggestions limited |
 | Screen context + sensitive refusal | PARTIAL | Vision/LIVE WATCH/GUI plan approval built; live accuracy laptop-unverified |
 | Planning/task state resume/cancel | DONE (logic) | Persisted task machine, dedupe, safe retry |
 | Error recovery + diagnostics | PARTIAL | Provider errors classified with sanitized detail + copy diagnostic; tool timeout thread cannot be force-killed (known issue) |

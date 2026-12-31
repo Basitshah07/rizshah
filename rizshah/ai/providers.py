@@ -239,7 +239,7 @@ class OpenAICompatibleProvider:
                  api_key: str | None = None, http_post=None,
                  name: str | None = None, label: str | None = None,
                  vision_model: str | None = None,
-                 http_post_multipart=None):
+                 http_post_multipart=None, quota=None):
         if name:
             self.name = name
         if label:
@@ -254,6 +254,25 @@ class OpenAICompatibleProvider:
         self.vision_model = vision_model or model
         self._http_post_multipart = (http_post_multipart
                                      or _default_http_post_multipart)
+        # v0.14.7 daily budget ledger (free providers only, wired
+        # in provider_from_config; None = no cap, e.g. paid/offline
+        # and unit tests that do not inject one).
+        self.quota = quota
+
+    def quota_status(self) -> dict | None:
+        return self.quota.status() if self.quota is not None else None
+
+    def quota_allows(self, essential: bool = True) -> bool:
+        return self.quota is None or self.quota.allows(essential)
+
+    def _spend_quota(self, category: str,
+                     essential: bool = True) -> None:
+        if self.quota is None:
+            return
+        decision = self.quota.reserve(category, essential=essential)
+        if not decision.allowed:
+            raise ProviderUnavailable(decision.message,
+                                      kind="quota_budget")
 
     @property
     def configured(self) -> bool:
@@ -290,13 +309,15 @@ class OpenAICompatibleProvider:
             kind="provider_error")
 
     def _complete(self, messages: list[dict],
-                  model: str | None = None) -> str:
+                  model: str | None = None, category: str = "brain",
+                  essential: bool = True) -> str:
         """One chat-completions call; raises ProviderUnavailable with
         an exact kind. The key is only ever in the Authorization
         header — never in messages, logs or error text."""
         if not self.configured:
             raise ProviderUnavailable("No AI API key configured.",
                                       kind="no_key")
+        self._spend_quota(category, essential=essential)
         payload = {"model": model or self.model,
                    "messages": messages}
         try:
@@ -328,14 +349,17 @@ class OpenAICompatibleProvider:
             + messages)
         return AIResponse(text=text, provider=self.name, language=lang)
 
-    def chat_llm(self, messages: list[dict], system: str) -> str:
+    def chat_llm(self, messages: list[dict], system: str,
+                 essential: bool = True) -> str:
         """Brain entry point: caller supplies the full system prompt
         (language rule + tool schema). Returns raw model text."""
         return self._complete(
-            [{"role": "system", "content": system}] + list(messages))
+            [{"role": "system", "content": system}] + list(messages),
+            category="brain", essential=essential)
 
     def chat_vision(self, question: str, image_data_uri: str,
-                    language: str | None = None) -> str:
+                    language: str | None = None,
+                    essential: bool = True) -> str:
         """Screen analysis (v0.14): one screenshot (base64 data URI)
         + Basit's question to the vision model. Same OpenAI-style
         image_url content block for Groq and Grok. Language rule:
@@ -356,7 +380,9 @@ class OpenAICompatibleProvider:
                  "image_url": {"url": image_data_uri}},
             ]},
         ]
-        return self._complete(messages, model=self.vision_model)
+        return self._complete(messages, model=self.vision_model,
+                              category="vision",
+                              essential=essential)
 
     # Whisper prompt: spelling guide so command words come back
     # right. Language is PINNED to Urdu ('ur') — auto-detect
@@ -376,6 +402,7 @@ class OpenAICompatibleProvider:
         if not self.configured:
             raise ProviderUnavailable("No AI API key configured.",
                                       kind="no_key")
+        self._spend_quota("whisper", essential=True)
         fields = {"model": self.WHISPER_MODEL, "language": "ur",
                   "prompt": self.WHISPER_PROMPT,
                   "temperature": "0", "response_format": "json"}
@@ -402,7 +429,8 @@ class OpenAICompatibleProvider:
         """Honest connectivity check for the Settings dialog."""
         try:
             reply = self._complete(
-                [{"role": "user", "content": "Reply with: OK"}])
+                [{"role": "user", "content": "Reply with: OK"}],
+                category="test", essential=False)
         except ProviderUnavailable as exc:
             from .config import diagnostic_line, mask_key
             return {"ok": False, "kind": exc.kind,
@@ -441,13 +469,17 @@ def provider_from_config(config=None, http_post=None,
     from .config import PROVIDERS, load_config
     config = config if config is not None else load_config()
     if config.configured:
+        quota = None
+        if not PROVIDERS[config.provider].get("paid"):
+            from .quota import DailyQuotaLedger
+            quota = DailyQuotaLedger(provider=config.provider)
         return OpenAICompatibleProvider(
             model=config.model, base_url=config.base_url,
             api_key=config.api_key, http_post=http_post,
             name=config.provider,
             label=PROVIDERS[config.provider]["label"],
             vision_model=getattr(config, "vision_model", None),
-            http_post_multipart=http_post_multipart)
+            http_post_multipart=http_post_multipart, quota=quota)
     return OfflineRuleProvider()
 
 

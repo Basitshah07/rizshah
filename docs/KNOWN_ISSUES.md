@@ -1,11 +1,11 @@
 # RIZSHAH Known Issues (honest list)
 
-Updated 2026-12-31, v0.14.6 (384 unittest, 1 skipped). Nothing
+Updated 2026-12-31, v0.14.7 (397 unittest, 1 skipped). Nothing
 here is hidden from Basit. The repo is public and pushed; the
 Windows .exe is built by GitHub Actions on every push
 (one-folder PyInstaller build, unsigned — SmartScreen warning
 expected). Basit has run builds up to v0.14.1 on his laptop;
-v0.14.2-v0.14.6 are test-verified on the build server but
+v0.14.2-v0.14.7 are test-verified on the build server but
 laptop-unverified until his post-papers install.
 
 ## Not yet verified on Basit's Windows laptop
@@ -40,8 +40,14 @@ laptop-unverified until his post-papers install.
    detection is pending. Fully closed with no tray process =
    cannot hear anything.
 9. **Free-tier quota** — Groq free is ~100 requests/day shared
-   across brain + Whisper + vision. LIVE WATCH throttles vision
-   calls, but there is no hard daily budget counter yet.
+   across brain + Whisper + vision (per-model limits vary).
+   Since v0.14.7 RIZSHAH keeps its own daily budget ledger
+   (90 calls/day Karachi time, free provider only): from 70%
+   used, non-essential calls (LIVE WATCH vision, result
+   phrasing, connection test) are refused first so real
+   commands keep a reserve; at the hard budget it refuses in
+   Roman Urdu, saying it is RIZSHAH's own limit, not Groq's.
+   Local fast-path commands are never blocked.
 10. **API key storage** — config file on Basit's laptop only,
     masked in UI, never in repo/logs; DPAPI encryption at rest
     is pending.

@@ -118,6 +118,18 @@ def vision_error_text(kind: str, language: str, label: str = "",
             "Basit, seeing your screen needs the AI brain key, "
             "which is not set yet. Add the free Groq key in "
             "SETTINGS, then say 'look at my screen'.")
+    if kind == "quota_budget":
+        return (
+            "Basit, aaj ka mera apna AI budget khatam ho gaya hai, "
+            "is liye screen analyze nahi kar sakta (ye Groq ka "
+            "faisla nahi, meri hifazati limit hai; kal Pakistan "
+            "time par reset hoga). Screen ki photo kahin save "
+            "nahi hui."
+            if lang == ROMAN_URDU else
+            "Basit, my own daily AI budget is used up, so I "
+            "cannot analyze the screen (my safety limit, not "
+            "Groq's verdict; resets tomorrow Pakistan time). "
+            "No screenshot was saved.")
     if kind == "model_not_found":
         return (
             f"Basit, vision model '{vision_model}' provider ko "

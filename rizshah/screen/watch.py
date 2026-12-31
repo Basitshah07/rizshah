@@ -199,9 +199,16 @@ class ScreenWatcher:
             self.state.last_vision_at = now  # don't spam retries
             return False
         try:
-            raw = provider.chat_vision(
-                WATCH_QUESTION, image_data_uri(jpeg),
-                language="roman_urdu")
+            try:
+                # LIVE WATCH is non-essential for the daily budget:
+                # refused first when quota is in reserve (v0.14.7).
+                raw = provider.chat_vision(
+                    WATCH_QUESTION, image_data_uri(jpeg),
+                    language="roman_urdu", essential=False)
+            except TypeError:
+                raw = provider.chat_vision(
+                    WATCH_QUESTION, image_data_uri(jpeg),
+                    language="roman_urdu")
         except Exception as exc:  # honest state, keep watching
             self.state.last_error = (
                 f"Vision analyze fail: {exc} — cached state "

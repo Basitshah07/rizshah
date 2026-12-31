@@ -144,6 +144,14 @@ def connection_error_text(provider: str, kind: str,
             "is liye brain ko connected nahi keh sakta. Thodi "
             "dair baad Test Connection dobara dabao. (English: "
             f"rate limited{code} — wait a bit and test again.)")
+    if kind == "quota_budget":
+        return (
+            "✗ Aaj ka RIZSHAH ka apna AI budget khatam ho gaya "
+            "hai, is liye test call bhi rok di hai taake asal "
+            "commands ke liye quota bache. Ye Groq ka faisla "
+            "nahi hai; kal (Pakistan time) reset hoga. "
+            "(English: RIZSHAH's own daily budget is used up; "
+            "the test was not sent.)")
     if kind == "offline":
         return (
             "✗ Internet se rabta nahi ho raha, is liye test pass "

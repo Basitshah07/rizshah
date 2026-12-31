@@ -224,6 +224,14 @@ def error_message(kind: str, language: str, provider_label: str = "",
             f"Basit, {label} rate limit hit{code} — the free quota "
             "is used up for now. Try again a bit later; prebuilt "
             "commands still work."),
+        "quota_budget": (
+            "Basit, aaj ka mera apna AI budget khatam ho gaya hai "
+            "(ye Groq ka faisla nahi, meri hifazati limit hai; "
+            "Pakistan time ke hisaab se kal reset hoga). Pehle "
+            "walay local commands abhi bhi chaltay hain.",
+            "Basit, my own daily AI budget is used up (my safety "
+            "limit, not Groq's verdict; it resets tomorrow "
+            "Pakistan time). Prebuilt local commands still work."),
         "offline": (
             "Basit, internet se rabta nahi ho raha, is liye AI brain "
             "tak baat nahi pohanchi. Internet check karke dobara bolo; "

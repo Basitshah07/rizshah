@@ -51,9 +51,16 @@ Security is a core feature, enforced in code — not left to the AI model.
 
 ## Privacy rules
 
-- No secret recording: microphone is push-to-talk only (Phase 5 state
-  machine), mic indicator is true exactly while listening, and cancel
-  discards audio without transcribing.
+- No secret recording: since v0.14.1 the microphone is
+  always-listening while the HUD is open (pause toggle = full
+  privacy mute; barge-in stops speech), and since v0.14.5 the
+  tray process sleeps until the wake word "Riz"/"Rizshah".
+  Audio leaves the laptop only when speech is detected (Groq
+  Whisper with Basit's own key, nothing saved); wake detection
+  is still transcript-based, so tray speech is transcribed
+  before the wake check — local/offline wake detection is
+  pending (KNOWN_ISSUES #8). Fully closed with no tray
+  process = it cannot hear anything.
 - Screenshots and explain-screen require approval. Screen/OCR text is
   untrusted data, never instructions; sensitive screens are not read
   back in detail.

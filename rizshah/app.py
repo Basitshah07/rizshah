@@ -5,6 +5,8 @@ Roman Urdu voice payload out; English in -> English out.
 """
 from __future__ import annotations
 
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .ai.brain import (PATH_ARGS, brain_system_prompt, error_message,
@@ -30,12 +32,68 @@ from .voice.wake_word import (WAKE_ONLY_REPLY_ENGLISH,
                               match_wake_word)
 
 
+def open_store(db_path):
+    """Open the memory store without ever bricking startup
+    (v0.14.8). Returns (store, note_or_None).
+
+    - No path / ":memory:" -> in-memory (tests, CLI isolation).
+    - A corrupt or unreadable database file is RENAMED aside
+      (rizshah.db.corrupt-<timestamp>, never deleted), a fresh
+      database is started, and a plain Roman Urdu note is
+      returned so the HUD can tell Basit honestly.
+    - If even that fails (e.g. folder not writable), fall back
+      to in-memory for this session and say so in the note —
+      RIZSHAH still opens, it just will not remember."""
+    if not db_path or str(db_path) == ":memory:":
+        return MemoryStore(":memory:"), None
+    path = Path(db_path).expanduser()
+    try:
+        return MemoryStore(str(path)), None
+    except (sqlite3.Error, OSError):
+        pass
+    moved = None
+    try:
+        stamp = datetime.now(timezone.utc).strftime(
+            "%Y%m%d-%H%M%S")
+        target = path.with_name(
+            f"{path.name}.corrupt-{stamp}")
+        counter = 1
+        while target.exists():
+            counter += 1
+            target = path.with_name(
+                f"{path.name}.corrupt-{stamp}-{counter}")
+        if path.exists():
+            path.replace(target)
+            moved = target
+            for suffix in ("-wal", "-shm"):
+                sidecar = path.with_name(path.name + suffix)
+                if sidecar.exists():
+                    sidecar.replace(
+                        target.with_name(target.name + suffix))
+        return MemoryStore(str(path)), (
+            "Basit, purani memory file kharab mili thi, is liye "
+            "main ne usay delete kiye baghair alag rakh diya hai"
+            + (f" ({moved.name})" if moved else "")
+            + " aur nayi memory shuru kar di hai. Purani "
+            "yaadein/reminders is nayi file mein nahi hain. "
+            "(English: the old database was corrupt; it was set "
+            "aside, not deleted, and a fresh one was started.)")
+    except (sqlite3.Error, OSError):
+        return MemoryStore(":memory:"), (
+            "Basit, memory file khul nahi saki, is liye is dafa "
+            "main sirf is session ki memory rakhunga — band "
+            "karne par yaadein/reminders save nahi rahengay. "
+            "Config folder ki permission check kar lena. "
+            "(English: the database could not be opened, so "
+            "memory will not persist this session.)")
+
+
 class Rizshah:
     def __init__(self, allowed_roots=None, db_path=None, provider=None,
                  tts=None, screen_service=None, ui_backend=None,
                  search_provider=None, gui_executor=None,
                  watcher=None):
-        self.store = MemoryStore(db_path or ":memory:")
+        self.store, self.db_note = open_store(db_path)
         self.memory = MemoryIntelligence(self.store)
         if allowed_roots:
             roots = allowed_roots

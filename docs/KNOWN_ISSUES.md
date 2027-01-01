@@ -1,11 +1,11 @@
 # RIZSHAH Known Issues (honest list)
 
-Updated 2026-12-31, v0.14.7 (397 unittest, 1 skipped). Nothing
+Updated 2027-01-01, v0.14.8 (403 unittest, 1 skipped). Nothing
 here is hidden from Basit. The repo is public and pushed; the
 Windows .exe is built by GitHub Actions on every push
 (one-folder PyInstaller build, unsigned — SmartScreen warning
 expected). Basit has run builds up to v0.14.1 on his laptop;
-v0.14.2-v0.14.7 are test-verified on the build server but
+v0.14.2-v0.14.8 are test-verified on the build server but
 laptop-unverified until his post-papers install.
 
 ## Not yet verified on Basit's Windows laptop
@@ -74,3 +74,15 @@ laptop-unverified until his post-papers install.
 18. **DNS-rebinding** — web fetch blocks localhost/private IP
     literals; a public hostname resolving to a private address
     is not defended against yet.
+19. **Database location (v0.14.8)** — memory, reminders,
+    automations, conversations, tasks/approvals and approved
+    folders now genuinely persist in
+    `%APPDATA%\RIZSHAH\rizshah.db` (beside config.json).
+    Before v0.14.8 the HUD ran in-memory and lost all of it on
+    restart. To reset memory completely: quit RIZSHAH and
+    delete that one file (config/key stay). A corrupt file is
+    renamed `rizshah.db.corrupt-<timestamp>`, never deleted,
+    and the HUD says so. Chat history therefore persists too;
+    secret-shield redaction applies on write, and the
+    memory-disable switch still applies. Conversation-history
+    retention/pruning is not built yet.

@@ -15,14 +15,15 @@ and remembers approved information.
 > HUD screenshot coming soon — the Jarvis-style interface runs on Basit's
 > Windows laptop; a real capture will be added here. No mockups.
 
-**Status (2026-12-31): v0.14.7, 397 unittest (1 skipped).** This
+**Status (2027-01-01): v0.14.8, 403 unittest (1 skipped).** This
 repo is public and pushed; Windows builds are produced by GitHub
 Actions on every push (PyInstaller one-folder build, unsigned —
 SmartScreen "More info -> Run anyway" expected). Basit has run
 builds up to v0.14.1 on his laptop (HUD renders, Groq brain
-connects, voice/screen feedback given); v0.14.2-v0.14.7 changes
+connects, voice/screen feedback given); v0.14.2-v0.14.8 changes
 (secret shield, wake word, tray + autostart, wake routing,
-single-instance lock, scheduler tick) are test-verified here but
+single-instance lock, scheduler tick, daily quota ledger,
+persistent database) are test-verified here but
 **laptop-unverified** until his post-papers install. Wake-word
 matching ("Riz" / "Rizshah") + activation gate landed in v0.14.3;
 system-tray background mode + Windows autostart (default OFF,
@@ -469,3 +470,26 @@ permission/approval gate.
   (v0.14.1) + tray wake routing (v0.14.5), not push-to-talk.
 - 13 new tests (397 total, 1 skipped). Laptop behaviour of
   v0.14.2-v0.14.7 remains unverified until Basit's install.
+
+### v0.14.8 — persistent database for the HUD (2027-01-01)
+
+- Monitor P0 (new find): the shipped HUD built `Rizshah()` with
+  no `db_path`, so it ran on an in-memory database — memory,
+  reminders, automations, conversations, task/approval state
+  and approved folders all vanished on Quit/restart/login,
+  even though the library supported SQLite persistence.
+- Fix: `database_path()` in `rizshah/ai/config.py` (beside
+  config.json, `%APPDATA%\RIZSHAH\rizshah.db` on Windows); the
+  HUD now passes it. The `Rizshah()` in-memory default stays
+  for tests/CLI isolation.
+- Corrupt/unreadable database never bricks startup: the bad
+  file is renamed aside (`rizshah.db.corrupt-<timestamp>`,
+  never deleted), a fresh one starts, and the HUD shows one
+  honest Roman Urdu bubble. If the folder is unwritable, it
+  falls back to in-memory for that session and says memory
+  will not persist.
+- 6 new tests (403 total, 1 skipped): path location, memory +
+  reminder + approved folders surviving a new instance,
+  corrupt-file recovery, unwritable fallback, HUD wiring.
+  Laptop behaviour of v0.14.2-v0.14.8 remains unverified
+  until Basit's post-papers install.

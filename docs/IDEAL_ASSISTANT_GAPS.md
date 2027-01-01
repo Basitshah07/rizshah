@@ -30,13 +30,13 @@ system-tray background mode listening locally for the wake word.
 
 | Area | Status | Evidence / gap |
 |---|---|---|
-| Tool use + permission gates | DONE (logic) | Allowlisted registry, Level 1/2/3, approval resume/cancel, no arbitrary shell; 325 tests |
+| Tool use + permission gates | DONE (logic) | Allowlisted registry, Level 1/2/3, approval resume/cancel, no arbitrary shell; 403 tests |
 | Honest status | DONE (logic) | Save+Test honesty, 401 vs 403 diagnostics, brain_state never claims connected untested |
 | Plain Roman Urdu + mirroring | PARTIAL | Prompt rules + templates tested; real tone on laptop unverified |
 | Memory refuses secrets | DONE (v0.14.2) | Secret shield: gsk_/xai-/github_pat_/AIza/JWT + Roman Urdu labelled secrets refused/redacted everywhere; pasted secret intercepted before LLM/storage; 8 new tests |
 | Proactive, approval-bound | PARTIAL | Scheduler queues Level 2+ for approval; no hidden background; daily quota budget with reserve + Roman Urdu warnings since v0.14.7; proactive suggestions limited |
 | Screen context + sensitive refusal | PARTIAL | Vision/LIVE WATCH/GUI plan approval built; live accuracy laptop-unverified |
-| Planning/task state resume/cancel | DONE (logic) | Persisted task machine, dedupe, safe retry |
+| Planning/task state resume/cancel | DONE (logic) | Persisted task machine, dedupe, safe retry; HUD wired to persistent DB v0.14.8 (was in-memory in shipped HUD — monitor P0) |
 | Error recovery + diagnostics | PARTIAL | Provider errors classified with sanitized detail + copy diagnostic; tool timeout thread cannot be force-killed (known issue) |
 | Speed fast-path | DONE (logic) | Known commands local at confidence >= 0.88, no quota |
 | Privacy audio/screenshots | PARTIAL | Audio only on speech, screenshots in-memory; laptop-verified pending |
@@ -55,6 +55,13 @@ system-tray background mode listening locally for the wake word.
    Settings v0.14.5).
 4. DONE v0.14.5: WakeWordGate wired into tray listener
    (sleeping until wake word) + Settings toggle.
-5. Safe-close unsaved-work detection; proactive daily summary polish.
-6. Full regression + Actions Windows build; install checklist for
+5. DONE v0.14.7: daily Groq quota ledger. DONE v0.14.8:
+   persistent HUD database + corrupt-file recovery (monitor P0).
+6. Next (monitor order 2027-01-01): pre-vision sensitive gate
+   (foreground-window title check before any screenshot leaves
+   the laptop — currently refusal is question-text only);
+   bounded utterance/text queue; pending-approvals intent;
+   DPAPI key encryption; local wake evaluation spike;
+   safe-close unsaved-work detection.
+7. Full regression + Actions Windows build; install checklist for
    Basit with exact laptop tests (wake word, barge-in, vision).

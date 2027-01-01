@@ -255,6 +255,19 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
+def database_path() -> Path:
+    """Persistent SQLite database (v0.14.8, monitor P0).
+
+    Lives beside config.json in the per-user config dir
+    (%APPDATA%\\RIZSHAH\\rizshah.db on Windows) so memory,
+    reminders, automations, conversations, task/approval state
+    and approved folders survive Quit/restart/login. Before
+    v0.14.8 the HUD built Rizshah() with no db_path, which fell
+    back to ":memory:" — everything vanished on restart even
+    though the library supported persistence."""
+    return config_dir() / "rizshah.db"
+
+
 def load_config(path: Path | None = None) -> AIConfig:
     path = path or config_path()
     try:

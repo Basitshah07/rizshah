@@ -49,7 +49,7 @@ except ImportError as exc:  # clear, honest failure
 from .. import __version__
 from ..app import Rizshah
 from ..ai.config import (PROVIDERS, AIConfig, clean_api_key,
-                         config_dir,
+                         config_dir, database_path,
                          connection_error_text, diagnostic_line,
                          setup_hint_text, validate_key)
 from ..voice.live import (LiveVoiceInput, LiveVoiceOutput,
@@ -867,7 +867,13 @@ class SettingsDialog(QDialog):
 class RizshahWindow(QMainWindow):
     def __init__(self, agent: Rizshah | None = None):
         super().__init__()
-        self.agent = agent or Rizshah()
+        # v0.14.8 (monitor P0): persistent database beside
+        # config.json. Without db_path this fell back to
+        # ":memory:" and memory/reminders/automations vanished
+        # on every restart. Corrupt-file recovery lives in
+        # app.open_store; its honest note is shown below.
+        self.agent = agent or Rizshah(
+            db_path=str(database_path()))
         self.sm = CoreStateMachine()
         # v0.14: Groq Whisper primary (clear Urdu), Google
         # fallback. Config getter = saved key works immediately.
@@ -953,6 +959,8 @@ class RizshahWindow(QMainWindow):
             "nahi, bas bolo. Roman Urdu mein bolo ge to Roman Urdu "
             "mein hi jawab dunga. Sunna band karna ho to neeche "
             "SUN RAHA button dabao.")
+        if getattr(self.agent, "db_note", None):
+            self._add_bubble("system", self.agent.db_note)
         if self.agent.ai_status().get("brain_state") == "no_key":
             self._add_bubble("system", setup_hint_text())
         # LIVE WATCH poll timer — only ticks work when Basit

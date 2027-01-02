@@ -15,15 +15,16 @@ and remembers approved information.
 > HUD screenshot coming soon — the Jarvis-style interface runs on Basit's
 > Windows laptop; a real capture will be added here. No mockups.
 
-**Status (2027-01-01): v0.14.8, 403 unittest (1 skipped).** This
+**Status (2027-01-02): v0.14.9, 415 unittest (1 skipped).** This
 repo is public and pushed; Windows builds are produced by GitHub
 Actions on every push (PyInstaller one-folder build, unsigned —
 SmartScreen "More info -> Run anyway" expected). Basit has run
 builds up to v0.14.1 on his laptop (HUD renders, Groq brain
-connects, voice/screen feedback given); v0.14.2-v0.14.8 changes
+connects, voice/screen feedback given); v0.14.2-v0.14.9 changes
 (secret shield, wake word, tray + autostart, wake routing,
 single-instance lock, scheduler tick, daily quota ledger,
-persistent database) are test-verified here but
+persistent database, pre-vision sensitive gate) are
+test-verified here but
 **laptop-unverified** until his post-papers install. Wake-word
 matching ("Riz" / "Rizshah") + activation gate landed in v0.14.3;
 system-tray background mode + Windows autostart (default OFF,
@@ -104,7 +105,11 @@ out (`en-GB-RyanNeural`). Never Devanagari.
 - **Phase 6:** screenshot/OCR/window provider interfaces (Pillow,
   Tesseract, Win32 code guarded; mocks tested), screen-text pipeline,
   sensitive-screen guard (password/banking/payment/OTP/security
-  refused even with approval), UI click/type/scroll as Level 3
+  automation refused even with approval; since v0.14.9 the
+  foreground window title is also checked locally before any
+  screenshot capture/upload on the vision, LIVE WATCH and GUI
+  planning paths - a title heuristic, not OCR, so a clean
+  title can still hide sensitive content), UI click/type/scroll as Level 3
   approval-gated validated actions (bounds-checked, target
   description required, no blind clicking), explain-screen intent
   (EN + "screen par kya hai") with OCR-based offline summary that
@@ -493,3 +498,28 @@ permission/approval gate.
   corrupt-file recovery, unwritable fallback, HUD wiring.
   Laptop behaviour of v0.14.2-v0.14.8 remains unverified
   until Basit's post-papers install.
+
+### v0.14.9 - pre-vision sensitive gate (2027-01-02)
+
+- Monitor P0: until now only the question text was checked
+  before a screenshot went to Groq - a banking page in front
+  of a plain "screen dekho", a LIVE WATCH change, or a GUI
+  action plan uploaded the whole frame unchecked.
+- Fix: the foreground window title is checked locally BEFORE
+  any capture on all three paths (`foreground_window_title`
+  via Win32 ctypes; Easypaisa/JazzCash/NayaPay/SadaPay/
+  Meezan/Raast titles included, RAASTA does not trip it). A
+  sensitive title means no screenshot is taken, nothing is
+  sent, zero quota spent, and LIVE WATCH forgets its last
+  frame and resumes by itself when the window closes.
+  Honest limit: title heuristic, not OCR - a clean title can
+  still hide sensitive content; non-Windows cannot read the
+  title and proceeds (stated, never faked).
+- Monitor P0b: `MemoryStore` now closes its sqlite connection
+  when schema init fails on a corrupt file - an open handle
+  blocks renaming the corrupt DB aside on Windows (sharing
+  violation), the likely cause of the failed Windows Actions
+  build on v0.14.8 while Linux tests passed.
+- 12 new tests (415 total, 1 skipped). Laptop behaviour of
+  v0.14.2-v0.14.9 remains unverified until Basit's
+  post-papers install.

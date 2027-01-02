@@ -199,6 +199,35 @@ class WindowsWindowProvider:
         return windows
 
 
+def foreground_window_title(_user32=None):
+    """Title of the foreground window, or None (v0.14.9).
+
+    Feeds the pre-vision sensitive gate: the title is checked
+    locally BEFORE any screenshot is captured or sent. Windows
+    via ctypes GetForegroundWindow + GetWindowTextW; other
+    platforms return None honestly (gate then cannot check —
+    stated in docs, never faked). `_user32` is injectable for
+    tests. Any failure returns None rather than raising."""
+    try:
+        if _user32 is None:
+            if sys.platform != "win32":
+                return None
+            import ctypes
+            _user32 = ctypes.windll.user32
+        hwnd = _user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        length = _user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ""
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        _user32.GetWindowTextW(hwnd, buffer, length + 1)
+        return buffer.value
+    except Exception:
+        return None
+
+
 # -- pipeline ----------------------------------------------------------------
 
 class ScreenService:

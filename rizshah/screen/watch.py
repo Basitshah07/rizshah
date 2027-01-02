@@ -15,6 +15,9 @@ Honest design within the free tier (~100 Groq requests/day):
 - Current screen state (active app/site + summary + elements) is
   kept for the HUD panel and fed to the brain as context.
 - Frames live in memory; nothing is written to disk.
+- v0.14.9: foreground window title is checked locally before
+  every capture; a sensitive title (banking/password/OTP/
+  payment/wallet) pauses watch - no capture, no upload.
 """
 from __future__ import annotations
 
@@ -23,7 +26,8 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from .vision import capture_screen_jpeg, image_data_uri
+from .vision import (capture_screen_jpeg,
+                     foreground_sensitive_reasons, image_data_uri)
 
 POLL_SECONDS = 3.0
 MIN_VISION_INTERVAL = 10.0     # quota guard: max ~6 vision/min
@@ -121,7 +125,11 @@ class ScreenWatcher:
 
     def __init__(self, provider_getter=None, capture_fn=None,
                  clock=None, min_interval: float = MIN_VISION_INTERVAL,
-                 diff_threshold: float = DIFF_THRESHOLD):
+                 diff_threshold: float = DIFF_THRESHOLD,
+                 title_provider=None):
+        # v0.14.9 pre-vision gate: foreground title checked
+        # locally before capture; None = real Win32 title.
+        self._title_provider = title_provider
         self.state = WatchState()
         self._provider_getter = provider_getter
         self._capture_fn = capture_fn or capture_screen_jpeg
@@ -156,6 +164,32 @@ class ScreenWatcher:
         if not self.state.enabled:
             return {"enabled": False, "changed": False,
                     "analyzed": False, "throttled": False,
+                    "sensitive_blocked": False,
+                    "state": self.state}
+        reasons = foreground_sensitive_reasons(
+            self._title_provider)
+        if reasons:
+            # Sensitive foreground window: do not even capture,
+            # forget the previous frame so action planning
+            # cannot reuse it, spend zero quota. Title check
+            # each tick is local and cheap.
+            self._last_thumb = None
+            self._last_jpeg = None
+            self._pending_change = False
+            self.state.app = ""
+            self.state.summary = (
+                "sensitive screen samne hai - LIVE WATCH ne "
+                "photo nahi li aur kuch bheja nahi")
+            self.state.elements = []
+            self.state.last_error = (
+                "Samne wali window sensitive lag rahi hai "
+                f"({', '.join(reasons)}), is liye LIVE WATCH "
+                "ruk gaya hai - koi screenshot nahi liya, "
+                "kuch Groq ko nahi gaya. Window band karne "
+                "par watch khud dobara shuru ho jayega.")
+            return {"enabled": True, "changed": False,
+                    "analyzed": False, "throttled": False,
+                    "sensitive_blocked": True,
                     "state": self.state}
         jpeg, _w, _h = self._capture_fn()
         thumb = frame_thumbnail(jpeg)
@@ -172,6 +206,7 @@ class ScreenWatcher:
         if not want:
             return {"enabled": True, "changed": changed,
                     "analyzed": False, "throttled": False,
+                    "sensitive_blocked": False,
                     "state": self.state}
         if not force_analyze and \
                 now - self.state.last_vision_at < self.min_interval:
@@ -179,10 +214,12 @@ class ScreenWatcher:
             # zero quota, retry next tick.
             return {"enabled": True, "changed": changed,
                     "analyzed": False, "throttled": True,
+                    "sensitive_blocked": False,
                     "state": self.state}
         analyzed = self._analyze(jpeg, now)
         return {"enabled": True, "changed": changed,
                 "analyzed": analyzed, "throttled": False,
+                "sensitive_blocked": False,
                 "state": self.state}
 
     def _analyze(self, jpeg: bytes, now: float) -> bool:

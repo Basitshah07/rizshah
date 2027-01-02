@@ -35,7 +35,7 @@ system-tray background mode listening locally for the wake word.
 | Plain Roman Urdu + mirroring | PARTIAL | Prompt rules + templates tested; real tone on laptop unverified |
 | Memory refuses secrets | DONE (v0.14.2) | Secret shield: gsk_/xai-/github_pat_/AIza/JWT + Roman Urdu labelled secrets refused/redacted everywhere; pasted secret intercepted before LLM/storage; 8 new tests |
 | Proactive, approval-bound | PARTIAL | Scheduler queues Level 2+ for approval; no hidden background; daily quota budget with reserve + Roman Urdu warnings since v0.14.7; proactive suggestions limited |
-| Screen context + sensitive refusal | PARTIAL | Vision/LIVE WATCH/GUI plan approval built; live accuracy laptop-unverified |
+| Screen context + sensitive refusal | PARTIAL | Vision/LIVE WATCH/GUI plan approval built; v0.14.9 foreground-title gate before any capture/upload on all three paths (heuristic, not OCR); live accuracy laptop-unverified |
 | Planning/task state resume/cancel | DONE (logic) | Persisted task machine, dedupe, safe retry; HUD wired to persistent DB v0.14.8 (was in-memory in shipped HUD — monitor P0) |
 | Error recovery + diagnostics | PARTIAL | Provider errors classified with sanitized detail + copy diagnostic; tool timeout thread cannot be force-killed (known issue) |
 | Speed fast-path | DONE (logic) | Known commands local at confidence >= 0.88, no quota |
@@ -57,10 +57,13 @@ system-tray background mode listening locally for the wake word.
    (sleeping until wake word) + Settings toggle.
 5. DONE v0.14.7: daily Groq quota ledger. DONE v0.14.8:
    persistent HUD database + corrupt-file recovery (monitor P0).
-6. Next (monitor order 2027-01-01): pre-vision sensitive gate
-   (foreground-window title check before any screenshot leaves
-   the laptop — currently refusal is question-text only);
-   bounded utterance/text queue; pending-approvals intent;
+6. DONE v0.14.9: pre-vision sensitive gate (foreground-title
+   check before capture on vision/LIVE WATCH/GUI-plan paths;
+   heuristic, not OCR) + MemoryStore conn-close on corrupt DB
+   (likely Windows Actions build fix). Next (monitor order
+   2027-01-02): pending-approvals intent (scheduler_tick
+   promises 'pending approvals dikhao' but no such intent
+   exists yet); bounded utterance/text queue with TTL;
    DPAPI key encryption; local wake evaluation spike;
    safe-close unsaved-work detection.
 7. Full regression + Actions Windows build; install checklist for

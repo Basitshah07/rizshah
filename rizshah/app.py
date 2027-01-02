@@ -92,7 +92,7 @@ class Rizshah:
     def __init__(self, allowed_roots=None, db_path=None, provider=None,
                  tts=None, screen_service=None, ui_backend=None,
                  search_provider=None, gui_executor=None,
-                 watcher=None):
+                 watcher=None, title_provider=None):
         self.store, self.db_note = open_store(db_path)
         self.memory = MemoryIntelligence(self.store)
         if allowed_roots:
@@ -122,9 +122,11 @@ class Rizshah:
         from .screen.gui_actions import GuiActionExecutor
         from .screen.watch import ScreenWatcher
         self.gui_executor = gui_executor or GuiActionExecutor()
+        self._title_provider = title_provider
         self.watcher = watcher or ScreenWatcher(
             provider_getter=lambda: self.provider
-            if self._llm_ready() else None)
+            if self._llm_ready() else None,
+            title_provider=title_provider)
 
     def _build_engines(self) -> None:
         self.registry = build_registry(
@@ -370,6 +372,8 @@ class Rizshah:
                 "changed": outcome["changed"],
                 "analyzed": outcome["analyzed"],
                 "throttled": outcome["throttled"],
+                "sensitive_blocked": outcome.get(
+                    "sensitive_blocked", False),
                 "app": state.app, "summary": state.summary,
                 "elements": state.elements,
                 "vision_calls": state.vision_calls,
@@ -398,6 +402,15 @@ class Rizshah:
             return {"ok": False, "kind": "sensitive_refused",
                     "reply": "Basit, password/OTP/bank wali cheez "
                              "par main action nahi karunga."}
+        from .screen.vision import foreground_sensitive_reasons
+        if foreground_sensitive_reasons(self._title_provider):
+            return {"ok": False, "kind": "sensitive_refused",
+                    "gate": "foreground_title",
+                    "reply": "Basit, samne wali window "
+                             "sensitive lag rahi hai - main "
+                             "ne screen ki photo nahi li aur "
+                             "is par automation bhi refused "
+                             "hai, approval ke bawajood bhi."}
         context = self.screen_context()
         from .screen.guard import assess_sensitive
         if assess_sensitive(context).sensitive:
@@ -495,7 +508,9 @@ class Rizshah:
         (reply, result_dict). Screenshot never touches disk."""
         from .screen.vision import analyze_screen
         provider = self.provider if self._llm_ready() else None
-        outcome = analyze_screen(provider, text, language)
+        outcome = analyze_screen(
+            provider, text, language,
+            title_provider=self._title_provider)
         if outcome["ok"]:
             self._record_ai_test(self.ai_config,
                                  {"ok": True, "kind": "ok"})

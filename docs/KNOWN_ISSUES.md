@@ -1,11 +1,11 @@
 # RIZSHAH Known Issues (honest list)
 
-Updated 2027-01-01, v0.14.8 (403 unittest, 1 skipped). Nothing
+Updated 2027-01-02, v0.14.9 (415 unittest, 1 skipped). Nothing
 here is hidden from Basit. The repo is public and pushed; the
 Windows .exe is built by GitHub Actions on every push
 (one-folder PyInstaller build, unsigned — SmartScreen warning
 expected). Basit has run builds up to v0.14.1 on his laptop;
-v0.14.2-v0.14.8 are test-verified on the build server but
+v0.14.2-v0.14.9 are test-verified on the build server but
 laptop-unverified until his post-papers install.
 
 ## Not yet verified on Basit's Windows laptop
@@ -86,3 +86,13 @@ laptop-unverified until his post-papers install.
     secret-shield redaction applies on write, and the
     memory-disable switch still applies. Conversation-history
     retention/pruning is not built yet.
+20. **Pre-vision gate is a title heuristic (v0.14.9)** -
+    before any screenshot capture/upload (explicit vision,
+    LIVE WATCH, GUI planning) the foreground window title
+    is checked locally; a sensitive title (banking/password/
+    OTP/payment/Easypaisa/JazzCash-type wallets) blocks the
+    capture entirely. But it is NOT OCR: a clean title can
+    still hide sensitive content in the frame, and the
+    vision prompt's never-read-secrets rule is the second
+    layer, not a guarantee. Keep banking windows closed
+    while LIVE WATCH is on.

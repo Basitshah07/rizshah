@@ -116,7 +116,19 @@ class MemoryStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException:
+            # v0.14.9 (monitor P0b): close before re-raising. An
+            # open handle blocks renaming a corrupt database
+            # aside on Windows (sharing violation), which broke
+            # open_store recovery — and the Windows Actions
+            # build — while Linux silently allowed the rename.
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            raise
 
     def _init_schema(self) -> None:
         self._conn.executescript(

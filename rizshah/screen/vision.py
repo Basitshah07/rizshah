@@ -9,8 +9,11 @@ Privacy contract:
   to disk by this path and is sent only to his configured provider
   (Groq free vision model qwen/qwen3.8-27b by default) with his key.
 - Sensitive guard: questions asking for passwords/OTP/banking/card
-  details are refused before any capture; the vision system prompt
-  also forbids reading such details out.
+  details are refused before any capture, AND (v0.14.9) the
+  foreground window title is checked locally before capture —
+  a banking/password/OTP/payment title means no screenshot is
+  taken or sent at all. Title check is a heuristic, not OCR.
+  The vision system prompt also forbids reading such details out.
 """
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ import re
 
 from ..core.language import ROMAN_URDU, reply_language
 from .guard import assess_sensitive
-from .providers import ScreenUnavailable
+from .providers import ScreenUnavailable, foreground_window_title
 
 MAX_WIDTH = 1600
 JPEG_QUALITY = 80
@@ -46,6 +49,25 @@ _SECRET_ASK = re.compile(
     r"(password|passcode|otp|pin code|card number|cvv|iban|"
     r"account number|secret key|seed phrase)",
     re.I)
+
+
+def foreground_sensitive_reasons(title_provider=None) -> list:
+    """Pre-vision gate (v0.14.9, monitor P0): check the
+    foreground window TITLE locally before any capture/upload.
+    Returns refusal reasons or []. A title provider returning
+    None (non-Windows, or the check itself failed) cannot
+    prove the screen safe — callers proceed, and that limit
+    is stated in README/KNOWN_ISSUES, never hidden. Title
+    check is a heuristic, not OCR: a clean title can still
+    hide sensitive content."""
+    provider = title_provider or foreground_window_title
+    try:
+        title = provider()
+    except Exception:
+        title = None
+    if not title:
+        return []
+    return assess_sensitive(title).reasons
 
 
 def sensitive_question(question: str) -> list:
@@ -188,7 +210,7 @@ def vision_error_text(kind: str, language: str, label: str = "",
 
 
 def analyze_screen(provider, question: str, language: str,
-                   capture_fn=None) -> dict:
+                   capture_fn=None, title_provider=None) -> dict:
     """Capture (on Basit's explicit command) + vision analysis.
 
     Returns {ok, reply, kind, status, detail, diagnostic-ready
@@ -211,6 +233,22 @@ def analyze_screen(provider, question: str, language: str,
             "banking details off your screen, even with approval. "
             "Ask me about anything else on screen instead.")
         return {"ok": False, "kind": "sensitive_refused",
+                "reply": reply, "status": None, "detail": ""}
+    title_reasons = foreground_sensitive_reasons(title_provider)
+    if title_reasons:
+        reply = (
+            "Basit, samne wali window sensitive lag rahi hai "
+            f"({', '.join(title_reasons)}), is liye main ne "
+            "screen ki photo li hi nahi aur kuch kahin bheja "
+            "bhi nahi. Ye window band karke ya doosri window "
+            "samne la kar phir 'screen dekho' bolo."
+            if lang == ROMAN_URDU else
+            "Basit, the foreground window looks sensitive "
+            f"({', '.join(title_reasons)}), so I did not "
+            "capture or send any screenshot. Close it or "
+            "bring another window forward, then ask again.")
+        return {"ok": False, "kind": "sensitive_refused",
+                "gate": "foreground_title",
                 "reply": reply, "status": None, "detail": ""}
     if provider is None or not getattr(provider, "configured",
                                        False) or \

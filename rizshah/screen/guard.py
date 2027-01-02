@@ -17,6 +17,10 @@ _SENSITIVE_PATTERNS = [
      r"verification code|2fa|two[- ]factor)\b", "authentication code"),
     (r"\b(bank|banking|iban|account number|routing number)\b",
      "banking"),
+    # Pakistani wallets / digital banks Basit actually uses —
+    # their window titles rarely contain the word "bank".
+    (r"\b(easypaisa|jazzcash|nayapay|sadapay|meezan|raast)\b",
+     "banking/wallet"),
     (r"\b(payment|pay now|checkout|card number|cvv|cvc|"
      r"credit card|debit card|billing)\b", "payment"),
     (r"\b(security settings|windows security|antivirus|firewall|"
